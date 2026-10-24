@@ -5,6 +5,7 @@ const logger = require('../utils/logger');
 const attachmentData = (attachment) => ({
   id: attachment._id,
   originalName: attachment.originalName,
+  documentType: attachment.documentType || '',
   contentType: attachment.contentType,
   size: attachment.size,
   uploadedBy: attachment.uploadedBy,
@@ -19,7 +20,8 @@ module.exports = (RecordModel, recordType) => {
   const attachmentUrl = (recordId, attachmentId) => {
     const resource = recordType === 'appointment' ? 'appointments'
       : recordType === 'patient' ? 'patients'
-        : recordType === 'doctor' ? 'doctors' : 'treatments';
+        : recordType === 'doctor' ? 'doctors'
+          : recordType === 'staff' ? 'staff' : 'treatments';
     return `/api/${resource}/${recordId}/attachments/${attachmentId}`;
   };
 
@@ -38,19 +40,21 @@ module.exports = (RecordModel, recordType) => {
           return res.status(400).json({ success: false, message: 'Select at least one file using the files field' });
         }
 
-        const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
-        if (fileName && req.files.length !== 1) {
-          return res.status(400).json({ success: false, message: 'The fileName field can only be used when uploading one file' });
+        const fileNames = Array.isArray(req.body?.fileName) ? req.body.fileName : [req.body?.fileName];
+        const documentTypes = Array.isArray(req.body?.documentType) ? req.body.documentType : [req.body?.documentType];
+        if (fileNames[0] && req.files.length > 1 && fileNames.length === 1) {
+          return res.status(400).json({ success: false, message: 'Provide one fileName per uploaded file' });
         }
-        if (fileName && (!fileName.replace(/[\r\n\0]/g, '').trim() || fileName.length > 255)) {
+        if (fileNames.some((name) => name && (!String(name).replace(/[\r\n\0]/g, '').trim() || String(name).length > 255))) {
           return res.status(400).json({ success: false, message: 'fileName must be between 1 and 255 characters' });
         }
 
-        const attachments = await Attachment.insertMany(req.files.map((file) => ({
+        const attachments = await Attachment.insertMany(req.files.map((file, index) => ({
           clinicId: req.clinicId,
           recordType,
           recordId: record._id,
-          originalName: (fileName || file.originalname).replace(/[\r\n\0]/g, '').slice(0, 255),
+          documentType: String(documentTypes[index] || documentTypes[0] || '').trim().slice(0, 100),
+          originalName: String(fileNames[index] || file.originalname).replace(/[\r\n\0]/g, '').slice(0, 255),
           contentType: file.mimetype,
           size: file.size,
           uploadedBy: req.user._id,

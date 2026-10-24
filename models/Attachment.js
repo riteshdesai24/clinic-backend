@@ -10,13 +10,18 @@ const AttachmentSchema = new mongoose.Schema(
     },
     recordType: {
       type: String,
-      enum: ['appointment', 'treatment', 'patient', 'doctor'],
+      enum: ['appointment', 'treatment', 'patient', 'doctor', 'staff'],
       required: true
     },
     recordId: {
       type: mongoose.Schema.Types.ObjectId,
       required: true,
       index: true
+    },
+    documentType: {
+      type: String,
+      trim: true,
+      maxlength: 100
     },
     originalName: {
       type: String,
