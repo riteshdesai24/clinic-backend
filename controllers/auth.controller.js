@@ -1,104 +1,47 @@
-const mongoose = require('mongoose');
+const { clinicAdminRoles, isClinicAdminRole } = require('../utils/clinicAdminRoles');
 const User = require('../models/User');
+const Clinic = require('../models/Clinic');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const sendEmail = require('../utils/sendEmail');
 const validatePassword = require('../utils/validatePassword');
 const clinicApiResponse = require('../utils/clinicApiResponse');
 const logger = require('../utils/logger');
+const { normalizeAdminPhone, adminPhoneFilter } = require('../utils/adminPhone');
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-const generateToken = (user) => {
-  return jwt.sign(
-    {
-      userId: user._id,
-      clinicId: user.clinicId ?? user._id, // ADMIN's own _id acts as clinicId
-      role: user.role,
-      plan: user.plan
-    },
-    process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '1d' }
-  );
-};
-
-// ─── Register Clinic (ADMIN) ──────────────────────────────────────────────────
-
-exports.registerClinic = async (req, res) => {
-  try {
-    let { clinicName, phone, email, password } = req.body;
-
-    email = email?.trim().toLowerCase();
-
-    if (!clinicName || !email || !password) {
-      return res.status(400).json({
-        success: false,
-        message: 'clinicName, email and password are required'
-      });
-    }
-
-    if (!validatePassword(password)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Password must be 8+ characters with uppercase, lowercase, number and special character'
-      });
-    }
-
-    const existingUser = await User.findOne({ email });
-    if (existingUser) {
-      return res.status(409).json({
-        success: false,
-        message: 'Email already registered'
-      });
-    }
-
-    const hashedPassword = await bcrypt.hash(password, 12);
-
-    // ✅ ADMIN user IS the clinic — no separate Clinic model needed
-    const user = await User.create({
-      clinicName,
-      phone,
-      email,
-      password: hashedPassword,
-      role: 'ADMIN',
-      plan: 'FREE'
-    });
-
-    const token = generateToken(user);
-
-    logger.info(`New clinic registered: admin user ${user._id}`);
-
-    return res.status(201).json(clinicApiResponse({
-      user,
-      clinicOwner: user,
-      logoOwner: user,
-      token,
-      message: 'Clinic registered successfully'
-    }));
-
-  } catch (error) {
-    logger.error('Register Clinic Error', { error: error.message, stack: error.stack });
-    return res.status(500).json({ success: false, message: 'Internal server error' });
-  }
-};
+const generateToken = require('../utils/generateToken');
+const { adminAuthResponse } = require('../utils/adminAuthResponse');
 
 // ─── Login ────────────────────────────────────────────────────────────────────
 
 exports.login = async (req, res) => {
   try {
-    let { email, password } = req.body;
+    let { email, phone, identifier, password } = req.body;
 
     email = email?.trim().toLowerCase();
+    const loginId = identifier || phone || email;
 
-    if (!email || !password) {
+    if (!loginId || !password) {
       return res.status(400).json({
         success: false,
-        message: 'Email and password are required'
+        message: 'Phone or email and password are required'
       });
     }
 
-    const user = await User.findOne({ email }).select('+password +logoContentType +logoContent');
+    const normalizedPhone = typeof loginId === 'string' && loginId.trim().startsWith('+')
+      ? `+${loginId.trim().replace(/\D/g, '')}`
+      : null;
+    const adminPhone = normalizeAdminPhone(normalizedPhone || loginId);
+    const loginFilter = normalizedPhone
+      ? { phone: normalizedPhone }
+      : adminPhone
+        ? adminPhoneFilter(adminPhone)
+        : { email: String(loginId).trim().toLowerCase() };
+    const loginFields = '+password +logoContentType +logoContent';
+    let user = await User.findOne(loginFilter).select(loginFields);
+    if (!user && normalizedPhone && adminPhone) {
+      user = await User.findOne({ role: { $in: clinicAdminRoles }, phone: adminPhone }).select(loginFields);
+    }
 
     if (!user || !(await bcrypt.compare(password, user.password))) {
       return res.status(401).json({
@@ -114,9 +57,14 @@ exports.login = async (req, res) => {
       });
     }
 
+    if (user.loginEnabled === false) {
+      return res.status(403).json({ success: false, message: 'Login is disabled for this account.' });
+    }
+
     // ✅ For STAFF/DOCTOR — fetch the ADMIN (clinic owner) to get clinicName + plan
     let clinicInfo = null;
-    if (user.role !== 'ADMIN' && user.clinicId) {
+    const isClinicAdmin = isClinicAdminRole(user.role);
+    if (!isClinicAdmin && user.clinicId) {
       clinicInfo = await User.findById(user.clinicId).select(
         'clinicName plan planActivatedAt planExpiresAt phone email address1 address2 address3 country countryId state stateId city cityId pincode +logoContentType +logoContent'
       );
@@ -125,10 +73,19 @@ exports.login = async (req, res) => {
     const token = generateToken(user);
     logger.info(`User logged in: ${user._id} role: ${user.role}`);
 
+    const clinicDocument = isClinicAdmin ? await Clinic.findOne({ ownerUserId: user._id }) : null;
+    if (isClinicAdmin) {
+      return res.json(adminAuthResponse({
+        user,
+        clinic: clinicDocument,
+        token,
+        message: 'Login successful'
+      }));
+    }
     return res.json(clinicApiResponse({
       user,
-      clinicOwner: user.role === 'ADMIN' ? user : clinicInfo,
-      logoOwner: user.role === 'ADMIN' ? user : clinicInfo,
+      clinicOwner: clinicInfo,
+      logoOwner: clinicInfo,
       token,
       message: 'Login successful'
     }));

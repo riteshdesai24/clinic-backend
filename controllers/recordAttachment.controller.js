@@ -1,6 +1,37 @@
 const mongoose = require('mongoose');
 const Attachment = require('../models/Attachment');
 const logger = require('../utils/logger');
+const removeRecordAttachments = require('../utils/removeRecordAttachments');
+const fs = require('fs');
+const path = require('path');
+
+const uploadDirectory = path.resolve(process.env.DOCUMENT_UPLOAD_DIR || path.join(__dirname, '..', 'uploads', 'documents'));
+
+const removeUploadedFiles = async (files = []) => Promise.allSettled(
+  files.map((file) => fs.promises.unlink(file.path))
+);
+
+const sendAttachment = (attachment, res, disposition) => {
+  const safeName = attachment.originalName.replace(/["\\\r\n]/g, '_');
+  res.set('Content-Type', attachment.contentType);
+  res.set('Content-Length', attachment.size);
+  res.set('Content-Disposition', `${disposition}; filename="${safeName}"`);
+  res.set('X-Content-Type-Options', 'nosniff');
+
+  if (!attachment.storageKey) return res.send(attachment.content);
+  if (path.basename(attachment.storageKey) !== attachment.storageKey) {
+    return res.status(404).json({ success: false, message: 'Attachment file not found' });
+  }
+  const filePath = path.resolve(uploadDirectory, attachment.storageKey);
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', (error) => {
+    logger.error('Attachment file read error', { error: error.message });
+    if (!res.headersSent) res.status(404).json({ success: false, message: 'Attachment file not found' });
+    else res.destroy(error);
+  });
+  stream.pipe(res);
+  return undefined;
+};
 
 const attachmentData = (attachment) => ({
   id: attachment._id,
@@ -30,6 +61,7 @@ module.exports = (RecordModel, recordType) => {
       try {
         const record = await findRecord(req);
         if (!record) {
+          await removeUploadedFiles(req.files);
           return res.status(mongoose.Types.ObjectId.isValid(req.params.id) ? 404 : 400).json({
             success: false,
             message: mongoose.Types.ObjectId.isValid(req.params.id) ? 'Record not found' : 'Invalid record ID'
@@ -43,9 +75,11 @@ module.exports = (RecordModel, recordType) => {
         const fileNames = Array.isArray(req.body?.fileName) ? req.body.fileName : [req.body?.fileName];
         const documentTypes = Array.isArray(req.body?.documentType) ? req.body.documentType : [req.body?.documentType];
         if (fileNames[0] && req.files.length > 1 && fileNames.length === 1) {
+          await removeUploadedFiles(req.files);
           return res.status(400).json({ success: false, message: 'Provide one fileName per uploaded file' });
         }
         if (fileNames.some((name) => name && (!String(name).replace(/[\r\n\0]/g, '').trim() || String(name).length > 255))) {
+          await removeUploadedFiles(req.files);
           return res.status(400).json({ success: false, message: 'fileName must be between 1 and 255 characters' });
         }
 
@@ -58,7 +92,7 @@ module.exports = (RecordModel, recordType) => {
           contentType: file.mimetype,
           size: file.size,
           uploadedBy: req.user._id,
-          content: file.buffer
+          storageKey: file.filename
         })));
 
         return res.status(201).json({
@@ -71,6 +105,7 @@ module.exports = (RecordModel, recordType) => {
           }))
         });
       } catch (err) {
+        await removeUploadedFiles(req.files);
         logger.error(`Upload ${recordType} attachment error`, { error: err.message, stack: err.stack });
         return res.status(500).json({ success: false, message: 'Unable to upload attachments' });
       }
@@ -143,12 +178,7 @@ module.exports = (RecordModel, recordType) => {
           return res.status(404).json({ success: false, message: 'Attachment not found' });
         }
 
-        const safeName = attachment.originalName.replace(/["\\\r\n]/g, '_');
-        res.set('Content-Type', attachment.contentType);
-        res.set('Content-Length', attachment.size);
-        res.set('Content-Disposition', `attachment; filename="${safeName}"`);
-        res.set('X-Content-Type-Options', 'nosniff');
-        return res.send(attachment.content);
+        return sendAttachment(attachment, res, 'attachment');
       } catch (err) {
         logger.error(`Download ${recordType} attachment error`, { error: err.message, stack: err.stack });
         return res.status(500).json({ success: false, message: 'Unable to download attachment' });
@@ -176,12 +206,7 @@ module.exports = (RecordModel, recordType) => {
         }).select('+content');
         if (!attachment) return res.status(404).json({ success: false, message: 'Attachment not found' });
 
-        const safeName = attachment.originalName.replace(/["\\\r\n]/g, '_');
-        res.set('Content-Type', attachment.contentType);
-        res.set('Content-Length', attachment.size);
-        res.set('Content-Disposition', `inline; filename="${safeName}"`);
-        res.set('X-Content-Type-Options', 'nosniff');
-        return res.send(attachment.content);
+        return sendAttachment(attachment, res, 'inline');
       } catch (err) {
         logger.error(`Preview ${recordType} attachment error`, { error: err.message, stack: err.stack });
         return res.status(500).json({ success: false, message: 'Unable to preview attachment' });
@@ -201,16 +226,17 @@ module.exports = (RecordModel, recordType) => {
           return res.status(400).json({ success: false, message: 'Invalid attachment ID' });
         }
 
-        const result = await Attachment.findOneAndDelete({
+        const attachment = await Attachment.findOne({
           _id: req.params.attachmentId,
           clinicId: req.clinicId,
           recordType,
           recordId: record._id
-        });
+        }).select('storageKey');
 
-        if (!result) {
+        if (!attachment) {
           return res.status(404).json({ success: false, message: 'Attachment not found' });
         }
+        await removeRecordAttachments({ clinicId: req.clinicId, recordType, recordId: record._id, attachmentId: attachment._id });
 
         return res.json({ success: true, message: 'Attachment deleted successfully' });
       } catch (err) {

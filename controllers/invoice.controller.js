@@ -1,3 +1,6 @@
+const { parseAutocompleteQuery } = require('../utils/autocomplete');
+const { decodeDropdownCode } = require('../utils/dropdownCodes');
+const { isClinicAdminRole } = require('../utils/clinicAdminRoles');
 const mongoose = require('mongoose');
 const Invoice = require('../models/Invoice');
 const Appointment = require('../models/Appointment');
@@ -12,7 +15,7 @@ const sendWhatsApp = require('../utils/sendWhatsApp');
 
 const validPeriods = ['week', 'month'];
 const paymentMethods = ['CASH', 'CARD', 'UPI', 'BANK_TRANSFER', 'ONLINE', 'OTHER'];
-const GST_RATE = 18;
+const LEGACY_GST_RATE = 18;
 const toCents = value => Math.round((Number(value) + Number.EPSILON) * 100);
 const fromCents = value => value / 100;
 const periodStart = (period, now = new Date()) => {
@@ -195,7 +198,9 @@ const generateInvoicePdf = invoice => new Promise((resolve, reject) => {
   };
 
   summaryLine('Subtotal', formatAmount(invoice.subtotal));
-  summaryLine(`GST (${invoice.gstRate ?? GST_RATE}%)`, formatAmount(invoice.taxAmount));
+  if (toCents(invoice.taxAmount) > 0) {
+    summaryLine(`GST (${invoice.gstRate || LEGACY_GST_RATE}%)`, formatAmount(invoice.taxAmount));
+  }
   doc.moveTo(labelX, y - 3).lineTo(right, y - 3).lineWidth(0.8).strokeColor(rule).stroke();
   const totalBeforeDiscount = toCents(invoice.subtotal) + toCents(invoice.taxAmount);
   summaryLine('Total before discount', formatAmount(fromCents(totalBeforeDiscount)), { bold: true, total: true });
@@ -405,7 +410,7 @@ exports.create = async (req, res) => {
     if (existingInvoice) return res.status(409).json({ success: false, message: 'An invoice already exists for this appointment', data: existingInvoice });
 
     const patient = await Patient.findOne({ _id: appointmentPatientId, clinicId: req.clinicId });
-    const doctor = await User.findOne({ _id: appointmentDoctorId, clinicId: req.clinicId, role: 'DOCTOR' });
+    const doctor = await User.findOne({ _id: appointmentDoctorId, clinicId: req.clinicId, role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } });
     if (!patient || !doctor) return res.status(400).json({ success: false, message: 'Appointment patient or doctor is invalid' });
 
     const selectedTreatments = Array.isArray(treatment.treatments) && treatment.treatments.length
@@ -480,12 +485,11 @@ exports.create = async (req, res) => {
 
     const subtotalCents = normalizedItems.reduce((sum, item) => sum + toCents(item.amount), 0);
     const discount = Number(discountValue);
-    if (!Number.isFinite(discount) || discount < 0 || discount > fromCents(subtotalCents)) {
-      return res.status(400).json({ success: false, message: 'discountAmount must be between zero and the invoice subtotal' });
+    const recordedDiscountCents = selectedTreatments.reduce((sum, item) => sum + toCents(item.discountAmount ?? 0), 0);
+    if (!Number.isFinite(discount) || discount < 0 || recordedDiscountCents + toCents(discount) > subtotalCents) {
+      return res.status(400).json({ success: false, message: 'Total discounts must be between zero and the invoice subtotal' });
     }
-    const discountCents = toCents(discount);
-    const taxableAmountCents = subtotalCents - discountCents;
-    const taxCents = Math.round(taxableAmountCents * GST_RATE / 100);
+    const discountCents = recordedDiscountCents + toCents(discount);
     let parsedDueDate;
     if (dueDate !== undefined) {
       parsedDueDate = new Date(dueDate);
@@ -507,9 +511,9 @@ exports.create = async (req, res) => {
       items: normalizedItems,
       subtotal: fromCents(subtotalCents),
       discountAmount: fromCents(discountCents),
-      gstRate: GST_RATE,
-      taxAmount: fromCents(taxCents),
-      totalAmount: fromCents(taxableAmountCents + taxCents),
+      gstRate: 0,
+      taxAmount: 0,
+      totalAmount: fromCents(subtotalCents - discountCents),
       dueDate: parsedDueDate,
       notes
     });
@@ -545,8 +549,33 @@ exports.list = async (req, res) => {
       query.appointmentId = req.query.appointmentId;
     }
     if (req.query.status) query.status = String(req.query.status).toUpperCase();
+    const filters = [];
+    const remaining = { $subtract: ['$totalAmount', { $ifNull: ['$amountPaid', 0] }] };
+    const paid = { $ifNull: ['$amountPaid', 0] };
+    const paymentFilters = {
+      PAID: { $or: [{ status: 'PAID' }, { $expr: { $lte: [remaining, 0] } }] },
+      UNPAID: { status: { $ne: 'VOID' }, $expr: { $and: [{ $gt: [remaining, 0] }, { $lte: [paid, 0] }] } },
+      PARTIALLY_PAID: { status: { $ne: 'VOID' }, $expr: { $and: [{ $gt: [remaining, 0] }, { $gt: [paid, 0] }] } }
+    };
+    if (Object.hasOwn(paymentFilters, req.query.paymentState)) filters.push(paymentFilters[req.query.paymentState]);
+    const { term, regex } = parseAutocompleteQuery(req.query);
+    if (term) {
+      const [patients, doctors] = await Promise.all([
+        Patient.distinct('_id', { clinicId: req.clinicId, $or: [
+          { firstName: regex }, { lastName: regex },
+          { $expr: { $regexMatch: { input: { $concat: [{ $ifNull: ['$firstName', ''] }, ' ', { $ifNull: ['$lastName', ''] }] }, regex: regex.source, options: 'i' } } }
+        ] }),
+        User.distinct('_id', { clinicId: req.clinicId, staffname: regex })
+      ]);
+      filters.push({ $or: [
+        { invoiceNumber: regex }, { treatmentName: regex }, { status: regex },
+        { patientId: { $in: patients } }, { doctorId: { $in: doctors } }
+      ] });
+    }
+    if (filters.length) query.$and = filters;
+    const order = req.query.sort === 'OLDEST' ? 1 : -1;
     const [data, count] = await Promise.all([
-      Invoice.find(query).populate('patientId', 'name phone').populate('doctorId', 'staffname').populate('treatmentId', 'diagnosis treatmentName treatmentMasterId').sort({ issuedAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit),
+      Invoice.find(query).populate('patientId', 'firstName middleName lastName phone').populate('doctorId', 'staffname').populate('treatmentId', 'diagnosis treatmentName treatmentMasterId').sort({ issuedAt: order, _id: order }).skip((page - 1) * limit).limit(limit),
       Invoice.countDocuments(query)
     ]);
     return res.json({
@@ -569,7 +598,8 @@ exports.addPayment = async (req, res) => {
     const { id } = req.params;
     const amount = Number(req.body.amount);
     const amountCents = toCents(amount);
-    if (!mongoose.Types.ObjectId.isValid(id) || !Number.isFinite(amount) || amountCents <= 0 || !paymentMethods.includes(String(req.body.method || 'CASH').toUpperCase())) {
+    const method = decodeDropdownCode('paymentMethod', String(req.body.method || 'CASH').toUpperCase());
+    if (!mongoose.Types.ObjectId.isValid(id) || !Number.isFinite(amount) || amountCents <= 0 || !paymentMethods.includes(method)) {
       return res.status(400).json({ success: false, message: 'A valid invoice ID and positive payment amount are required' });
     }
     const query = { _id: id, clinicId: req.clinicId, status: { $ne: 'VOID' } };
@@ -579,7 +609,7 @@ exports.addPayment = async (req, res) => {
     const paidCents = toCents(invoice.amountPaid);
     const totalCents = toCents(invoice.totalAmount);
     if (paidCents + amountCents > totalCents) return res.status(400).json({ success: false, message: 'Payment exceeds the outstanding balance' });
-    invoice.payments.push({ amount: fromCents(amountCents), method: String(req.body.method || 'CASH').toUpperCase(), reference: req.body.reference, paidAt: new Date() });
+    invoice.payments.push({ amount: fromCents(amountCents), method, reference: req.body.reference, paidAt: new Date() });
     invoice.amountPaid = fromCents(paidCents + amountCents);
     invoice.status = paidCents + amountCents === totalCents ? 'PAID' : 'PARTIALLY_PAID';
     await invoice.save();
@@ -595,7 +625,7 @@ exports.addPayment = async (req, res) => {
 
 exports.dashboardSummary = async (req, res) => {
   try {
-    if (!['ADMIN', 'DOCTOR'].includes(req.user.role)) {
+    if (!isClinicAdminRole(req.user.role) && req.user.role !== 'DOCTOR') {
       return res.status(403).json({ success: false, message: 'Only admins and doctors can view invoice totals' });
     }
     const period = String(req.query.period || 'month').toLowerCase();
@@ -607,7 +637,7 @@ exports.dashboardSummary = async (req, res) => {
     const doctorId = req.user.role === 'DOCTOR' ? req.user._id : req.query.doctorId;
     if (doctorId) {
       if (!mongoose.Types.ObjectId.isValid(doctorId)) return res.status(400).json({ success: false, message: 'Invalid doctorId' });
-      const doctor = await User.findOne({ _id: doctorId, clinicId: req.clinicId, role: 'DOCTOR' }).select('_id');
+      const doctor = await User.findOne({ _id: doctorId, clinicId: req.clinicId, role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } }).select('_id');
       if (!doctor) return res.status(404).json({ success: false, message: 'Doctor not found in this clinic' });
     }
     const doctorObjectId = doctorId ? new mongoose.Types.ObjectId(doctorId.toString()) : undefined;
@@ -620,7 +650,7 @@ exports.dashboardSummary = async (req, res) => {
 
     const doctorQuery = {
       clinicId: clinicObjectId,
-      role: 'DOCTOR'
+      role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] }
     };
     if (doctorObjectId) doctorQuery._id = doctorObjectId;
 
@@ -675,7 +705,7 @@ exports.dashboardSummary = async (req, res) => {
       outstandingAmount: summary.outstandingAmount + toCents(doctor.outstandingAmount)
     }), { invoiceCount: 0, invoicedAmount: 0, paidAmount: 0, paymentCount: 0, outstandingAmount: 0 });
 
-    const clinic = req.user.role === 'ADMIN' ? {
+    const clinic = isClinicAdminRole(req.user.role) ? {
       invoiceCount: totals.invoiceCount,
       invoicedAmount: fromCents(totals.invoicedAmount),
       paidAmount: fromCents(totals.paidAmount),

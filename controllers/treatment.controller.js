@@ -1,7 +1,7 @@
 const Treatment = require('../models/Treatment');
 const Appointment = require('../models/Appointment');
 const Patient = require('../models/Patient');
-const Attachment = require('../models/Attachment');
+const removeRecordAttachments = require('../utils/removeRecordAttachments');
 const Invoice = require('../models/Invoice');
 const TreatmentType = require('../models/TreatmentType');
 const mongoose = require('mongoose');
@@ -41,6 +41,40 @@ const resolveTreatmentMasters = async (ids, clinicId) => {
     })
   };
 };
+
+function applyRecordedTreatmentDetails(treatments, rows) {
+  if (!Array.isArray(rows)) return null;
+  const byId = new Map(treatments.map(treatment => [String(treatment.treatmentMasterId), treatment]));
+  const updatedIds = new Set();
+  const validMoney = value => typeof value === 'number' && value >= 0 &&
+    Number.isSafeInteger(Math.round(value * 100)) &&
+    Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
+  for (const row of rows) {
+    if (!row) continue;
+    const hasPricing = Object.hasOwn(row, 'treatmentPrice') || Object.hasOwn(row, 'discountAmount');
+    const hasDuration = Object.hasOwn(row, 'durationMinutes');
+    if (!hasPricing && !hasDuration) continue;
+    const id = String(row.treatmentMasterId);
+    const treatment = byId.get(id);
+    if (!treatment || updatedIds.has(id)) return 'Treatment details must match a selected treatment.';
+    updatedIds.add(id);
+    if (hasDuration) {
+      if (!Number.isSafeInteger(row.durationMinutes) || row.durationMinutes < 1) {
+        return 'Enter a positive whole number of minutes for the treatment duration.';
+      }
+      treatment.durationMinutes = row.durationMinutes;
+    }
+    if (!hasPricing) continue;
+    const price = row.treatmentPrice ?? treatment.treatmentPrice;
+    const discount = row.discountAmount ?? 0;
+    if (!validMoney(price) || !validMoney(discount) || discount > price) {
+      return 'Enter a valid cost and a discount no greater than the treatment cost.';
+    }
+    treatment.treatmentPrice = price;
+    treatment.discountAmount = discount;
+  }
+  return null;
+}
 
 // ─── Create Treatment ─────────────────────────────────────────────────────────
 
@@ -99,6 +133,8 @@ exports.create = async (req, res) => {
       return res.status(resolvedMasters.notFound ? 404 : 400).json({ success: false, message: resolvedMasters.error });
     }
     const recordedTreatments = resolvedMasters.treatments;
+    const detailsError = applyRecordedTreatmentDetails(recordedTreatments, req.body.treatments);
+    if (detailsError) return res.status(400).json({ success: false, message: detailsError });
     const primaryTreatment = recordedTreatments[0];
 
     // ✅ Validate medicines array if provided
@@ -527,7 +563,7 @@ exports.remove = async (req, res) => {
 
     await Treatment.deleteOne({ _id: treatment._id, clinicId: req.clinicId });
 
-    await Attachment.deleteMany({
+    await removeRecordAttachments({
       clinicId: req.clinicId,
       recordType: 'treatment',
       recordId: treatment._id

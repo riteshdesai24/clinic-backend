@@ -20,6 +20,7 @@
     { "key": "doctorId", "value": "507f1f77bcf86cd799439012" },
     { "key": "patientId", "value": "507f1f77bcf86cd799439013" },
     { "key": "appointmentId", "value": "507f1f77bcf86cd799439014" },
+    { "key": "treatmentCategoryId", "value": "507f1f77bcf86cd799439011" },
     { "key": "treatmentMasterId", "value": "507f1f77bcf86cd799439017" },
     { "key": "treatmentMasterId2", "value": "507f1f77bcf86cd799439018" },
     { "key": "staffId", "value": "507f1f77bcf86cd799439015" },
@@ -54,13 +55,13 @@
       "name": "Authentication",
       "item": [
         {
-          "name": "Register clinic",
+          "name": "Register admin",
           "request": {
             "method": "POST",
             "auth": { "type": "noauth" },
             "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\"clinicName\":\"Demo Clinic\",\"phone\":\"+15551234567\",\"email\":\"clinic.demo@example.com\",\"password\":\"ClinicDemo@123\"}", "options": { "raw": { "language": "json" } } },
-            "url": "{{baseUrl}}/api/auth/register"
+            "body": { "mode": "raw", "raw": "{\"firstName\":\"Jane\",\"lastName\":\"Doe\",\"phone\":\"9876543210\",\"clinicName\":\"Demo Clinic\",\"password\":\"ClinicDemo@123\",\"confirmPassword\":\"ClinicDemo@123\",\"email\":\"admin@example.com\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/admin/register"
           },
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code < 300) {", "  const data = pm.response.json();", "  if (data.token) pm.collectionVariables.set('token', data.token);", "}"] } }]
         },
@@ -70,7 +71,7 @@
             "method": "POST",
             "auth": { "type": "noauth" },
             "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\"email\":\"clinic.demo@example.com\",\"password\":\"ClinicDemo@123\"}", "options": { "raw": { "language": "json" } } },
+            "body": { "mode": "raw", "raw": "{\"phone\":\"9876543210\",\"password\":\"ClinicDemo@123\"}", "options": { "raw": { "language": "json" } } },
             "url": "{{baseUrl}}/api/auth/login"
           },
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code < 300) {", "  const data = pm.response.json();", "  if (data.token) pm.collectionVariables.set('token', data.token);", "}"] } }]
@@ -114,8 +115,12 @@
           "request": { "method": "GET", "url": "{{baseUrl}}/api/profile" }
         },
         {
+          "name": "Save my profile",
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"center\": \"Main Clinic\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/profile" }
+        },
+        {
           "name": "Update my profile",
-          "request": { "method": "PUT", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"phone\":\"+15551234567\",\"email\":\"clinic.demo@example.com\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/profile" }
+          "request": { "method": "PUT", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"firstName\": \"Alex\",\n  \"middleNames\": \"\",\n  \"lastName\": \"Shah\",\n  \"title\": \"Dr\",\n  \"gender\": \"Prefer not to say\",\n  \"dateOfBirth\": \"1990-05-12\",\n  \"center\": \"Main Clinic\",\n  \"email\": \"alex@example.com\",\n  \"workEmail\": \"contact@example.com\",\n  \"phoneCountryCode\": \"+91\",\n  \"phone\": \"9000000001\",\n  \"phone2CountryCode\": \"+91\",\n  \"phone2\": \"9000000002\",\n  \"whatsapp\": \"+919000000002\",\n  \"website\": \"https://example.com\",\n  \"clinicName\": \"Example Clinic\",\n  \"address\": \"12 Main Road, Mumbai\",\n  \"pincode\": \"400001\",\n  \"registrationNumber\": \"REG-00123\",\n  \"registrationAuthority\": \"Example Registration Board\",\n  \"qualifications\": \"BDS\",\n  \"specialization\": \"General Dentistry\",\n  \"yearsExperience\": 5,\n  \"professionalBio\": \"General dentist focused on preventive care.\",\n  \"profileRole\": \"Owner and Doctor\",\n  \"isConsultant\": false,\n  \"isOrthodontist\": false,\n  \"isTeleCaller\": false,\n  \"isMarketing\": false,\n  \"isAccountant\": false,\n  \"loginEnabled\": true,\n  \"mobileAppAccessEnabled\": true,\n  \"profilePic\": \"https://example.com/profile.jpg\",\n  \"clinicLogo\": \"https://example.com/clinic-logo.png\",\n  \"workingHours\": {\n    \"mon\": {\n      \"working\": true,\n      \"openingTime\": \"09:00\",\n      \"breakStart\": \"13:00\",\n      \"breakEnd\": \"14:00\",\n      \"closingTime\": \"18:00\"\n    },\n    \"tue\": {\n      \"working\": true,\n      \"openingTime\": \"09:00\",\n      \"closingTime\": \"18:00\"\n    },\n    \"wed\": {\n      \"working\": true,\n      \"openingTime\": \"09:00\",\n      \"closingTime\": \"18:00\"\n    },\n    \"thu\": {\n      \"working\": true,\n      \"openingTime\": \"09:00\",\n      \"closingTime\": \"18:00\"\n    },\n    \"fri\": {\n      \"working\": true,\n      \"openingTime\": \"09:00\",\n      \"closingTime\": \"18:00\"\n    },\n    \"sat\": {\n      \"working\": false\n    },\n    \"sun\": {\n      \"working\": false\n    }\n  },\n  \"specialWorkingHours1\": {\n    \"enabled\": true,\n    \"workingHours\": {\n      \"sat\": {\n        \"working\": true,\n        \"openingTime\": \"10:00\",\n        \"closingTime\": \"14:00\"\n      }\n    }\n  },\n  \"specialWorkingHours2\": {\n    \"enabled\": false\n  },\n  \"accessMatrix\": {\n    \"patient\": {\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      }\n    },\n    \"appointment\": {\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"report\": {\n        \"scope\": \"inherit\"\n      }\n    },\n    \"treatmentSettings\": {\n      \"entry\": {\n        \"scope\": \"inherit\"\n      },\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      }\n    },\n    \"clinicalNotes\": {\n      \"entry\": {\n        \"scope\": \"inherit\"\n      },\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      }\n    },\n    \"treatmentPlan\": {\n      \"entry\": {\n        \"scope\": \"inherit\"\n      },\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"report\": {\n        \"scope\": \"inherit\"\n      }\n    },\n    \"prescription\": {\n      \"entry\": {\n        \"scope\": \"inherit\"\n      },\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      }\n    },\n    \"receipt\": {\n      \"entry\": {\n        \"scope\": \"inherit\"\n      },\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"report\": {\n        \"scope\": \"inherit\"\n      }\n    },\n    \"refund\": {\n      \"entry\": {\n        \"scope\": \"inherit\"\n      },\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      }\n    },\n    \"source\": {\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      }\n    },\n    \"salesOwner\": {\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      }\n    },\n    \"inventory\": {\n      \"entry\": {\n        \"scope\": \"inherit\"\n      },\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"report\": {\n        \"scope\": \"inherit\"\n      }\n    },\n    \"expense\": {\n      \"entry\": {\n        \"scope\": \"inherit\"\n      },\n      \"edit\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"delete\": {\n        \"scope\": \"inherit\",\n        \"others\": false\n      },\n      \"report\": {\n        \"scope\": \"inherit\"\n      }\n    }\n  }\n}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/profile" }
         },
         {
           "name": "Upload clinic logo",
@@ -424,11 +429,82 @@
       ]
     },
     {
+      "name": "Treatment Category Master",
+      "item": [
+        {
+          "name": "List treatment categories",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/treatmentmaster/categories?page=1&limit=20"
+          }
+        },
+        {
+          "name": "Get treatment category",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/treatmentmaster/categories/{{id}}"
+          }
+        },
+        {
+          "name": "Add treatment category",
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["if (pm.response.code === 201) {", "  pm.collectionVariables.set('treatmentCategoryId', pm.response.json().data._id);", "}"]}}],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/treatmentmaster/categories",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"X-ray\",\n  \"codeType\": \"HS\",\n  \"code\": \"9022\",\n  \"color\": \"#00506D\",\n  \"setAppointmentDuration\": true,\n  \"durationMinutes\": 20\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Update treatment category",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/api/treatmentmaster/categories/{{id}}",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"X-ray\",\n  \"codeType\": \"HS\",\n  \"code\": \"9022\",\n  \"color\": \"#00506D\",\n  \"setAppointmentDuration\": true,\n  \"durationMinutes\": 20\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Delete treatment category",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/treatmentmaster/categories/{{id}}"
+          }
+        }
+      ]
+    },
+    {
       "name": "Treatment Master",
       "item": [
         {
-          "name": "Create treatment master (price optional)",
-          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"name\":\"Consultation\",\"description\":\"Initial consultation\",\"duration\":30,\"price\":500,\"status\":\"ACTIVE\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/treatmentmaster" },
+          "name": "Create treatment master",
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"name\": \"Dental X-ray\",\n  \"treatmentCategoryId\": \"{{treatmentCategoryId}}\",\n  \"codeType\": \"HS\",\n  \"code\": \"9022\",\n  \"price\": 500,\n  \"perUnit\": true,\n  \"taxRate\": 18,\n  \"duration\": 20,\n  \"status\": \"AC\",\n  \"description\": \"Single dental X-ray\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/treatmentmaster" },
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code < 300) {", "  const data = pm.response.json();", "  if (data.data?._id) pm.collectionVariables.set('treatmentMasterId', data.data._id);", "}"] } }]
         },
         {
@@ -437,15 +513,15 @@
         },
         {
           "name": "Get treatment master by ID",
-          "request": { "method": "GET", "url": "{{baseUrl}}/api/treatmentmaster/{{id}}" }
+          "request": { "method": "GET", "url": "{{baseUrl}}/api/treatmentmaster/{{treatmentMasterId}}" }
         },
         {
           "name": "Update treatment master",
-          "request": { "method": "PUT", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"description\":\"Consultation and evaluation\",\"price\":100}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/treatmentmaster/{{id}}" }
+          "request": { "method": "PUT", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"name\": \"Dental X-ray\",\n  \"treatmentCategoryId\": \"{{treatmentCategoryId}}\",\n  \"codeType\": \"HS\",\n  \"code\": \"9022\",\n  \"price\": 500,\n  \"perUnit\": true,\n  \"taxRate\": 18,\n  \"duration\": 20,\n  \"status\": \"AC\",\n  \"description\": \"Single dental X-ray\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/treatmentmaster/{{treatmentMasterId}}" }
         },
         {
           "name": "Delete treatment master",
-          "request": { "method": "DELETE", "url": "{{baseUrl}}/api/treatmentmaster/{{id}}" }
+          "request": { "method": "DELETE", "url": "{{baseUrl}}/api/treatmentmaster/{{treatmentMasterId}}" }
         }
       ]
     },

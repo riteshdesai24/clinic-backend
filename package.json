@@ -5,7 +5,9 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
-    "migrate:appointments:legacy-index": "node scripts/dropLegacyAppointmentIndex.js"
+    "migrate:appointments:legacy-index": "node scripts/dropLegacyAppointmentIndex.js",
+    "migrate:unified-admin:indexes": "node scripts/migrateUnifiedAdminIndexes.js",
+    "migrate:attachments:disk": "node scripts/migrateAttachmentsToDisk.js"
   },
   "dependencies": {
     "bcrypt": "^5.1.0",

@@ -42,9 +42,12 @@ const AttachmentSchema = new mongoose.Schema(
       ref: 'User',
       required: true
     },
+    storageKey: {
+      type: String,
+      trim: true
+    },
     content: {
       type: Buffer,
-      required: true,
       select: false
     }
   },

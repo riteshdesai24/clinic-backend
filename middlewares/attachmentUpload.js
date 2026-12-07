@@ -1,5 +1,10 @@
 const multer = require('multer');
 const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+
+const uploadDirectory = path.resolve(process.env.DOCUMENT_UPLOAD_DIR || path.join(__dirname, '..', 'uploads', 'documents'));
+fs.mkdirSync(uploadDirectory, { recursive: true });
 
 const allowedTypes = {
   '.pdf': ['application/pdf'],
@@ -17,7 +22,13 @@ const allowedTypes = {
 };
 
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, uploadDirectory),
+    filename: (_req, file, callback) => {
+      const extension = path.extname(file.originalname).toLowerCase();
+      callback(null, `${crypto.randomUUID()}${extension}`);
+    }
+  }),
   limits: {
     fileSize: 24 * 1024 * 1024,
     files: 5

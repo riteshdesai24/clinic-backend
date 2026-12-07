@@ -36,7 +36,10 @@ exports.protect = async (req, res, next) => {
 // ✅ Both names exported — works with any route file
 exports.authorize = (...roles) => {
   return (req, res, next) => {
-    if (!roles.includes(req.user.role)) {
+    const isCombinedAdminDoctor = req.user.role === 'ADMIN_DOCTOR'
+      && roles.some((role) => role === 'ADMIN' || role === 'DOCTOR');
+    const isUnifiedAdminDoctor = req.user.role === 'ADMIN' && roles.includes('DOCTOR');
+    if (!roles.includes(req.user.role) && !isCombinedAdminDoctor && !isUnifiedAdminDoctor) {
       return res.status(403).json({
         success: false,
         message: `Role '${req.user.role}' is not authorized`

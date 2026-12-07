@@ -1,4 +1,7 @@
+const { parseAutocompleteQuery } = require('../utils/autocomplete');
+const { isClinicAdminRole } = require('../utils/clinicAdminRoles');
 const Appointment = require('../models/Appointment');
+const TreatmentCategory = require('../models/TreatmentCategory');
 const Patient = require('../models/Patient');
 const User = require('../models/User');
 const mongoose = require('mongoose');
@@ -66,9 +69,14 @@ async function sendWhatsApp(to, body) {
 
 // ─── Create Appointment ────────────────────────────────────────────────────
 
+function findTreatmentCategory(id, clinicId) {
+  if (!mongoose.isValidObjectId(id)) return null;
+  return TreatmentCategory.findOne({ _id: id, clinicId }).select('setAppointmentDuration durationMinutes');
+}
+
 exports.create = async (req, res) => {
   try {
-    const { doctorId, patientId, date, time, notes, status } = req.body;
+    const { doctorId, patientId, date, time, notes, status, durationMinutes, reason, type, waitlist, treatmentCategoryId } = req.body;
 
     // ✅ Validate required fields
     if (!doctorId || !patientId || !date || !time) {
@@ -93,16 +101,29 @@ exports.create = async (req, res) => {
     if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))
       return res.status(400).json({ success: false, message: 'Time must be a valid 24-hour time in HH:MM format' });
 
-    const appointmentStatus = String(status || 'PENDING').toUpperCase();
+    const requestedStatus = String(status || 'PENDING').trim().toUpperCase();
+    const isWaitlist = requestedStatus === 'WL';
+    const appointmentStatus = ({ PE: 'PENDING', CF: 'CONFIRMED', WL: 'PENDING' })[requestedStatus] || requestedStatus;
     if (!['PENDING', 'CONFIRMED'].includes(appointmentStatus)) {
       return res.status(400).json({ success: false, message: 'New appointments must be PENDING or CONFIRMED' });
+    }
+
+    const category = treatmentCategoryId == null ? null : await findTreatmentCategory(treatmentCategoryId, req.clinicId);
+    if (treatmentCategoryId != null && !category) {
+      return res.status(400).json({ success: false, message: 'Select a treatment category from this clinic.' });
+    }
+    const parsedDuration = durationMinutes === '' || durationMinutes === undefined
+      ? (category?.setAppointmentDuration ? category.durationMinutes : undefined)
+      : Number(durationMinutes);
+    if (parsedDuration !== undefined && (!Number.isInteger(parsedDuration) || parsedDuration < 1)) {
+      return res.status(400).json({ success: false, message: 'durationMinutes must be a positive integer' });
     }
 
     // ✅ Verify doctor belongs to this clinic
     const doctor = await User.findOne({
       _id: doctorId,
       clinicId: req.clinicId,
-      role: 'DOCTOR',
+      role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] },
       isActive: true
     });
     if (!doctor)
@@ -138,7 +159,12 @@ exports.create = async (req, res) => {
       date: appointmentDate,
       time,
       notes: notes?.trim(),
-      status: appointmentStatus
+      status: appointmentStatus,
+      ...(category && { treatmentCategoryId: category._id }),
+      ...(parsedDuration !== undefined && { durationMinutes: parsedDuration }),
+      ...(reason !== undefined && { reason: String(reason).trim() }),
+      ...(type !== undefined && { type: String(type).trim() }),
+      waitlist: isWaitlist || waitlist === true || waitlist === 'true'
     });
 
     const populated = await Appointment.findById(appointment._id)
@@ -208,9 +234,18 @@ exports.getAll = async (req, res) => {
 
     if (status) {
       const validStatuses = ['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED'];
-      if (!validStatuses.includes(status.toUpperCase()))
+      const requestedStatus = String(status).trim().toUpperCase();
+      const normalizedStatus = ({ PE: 'PENDING', CF: 'CONFIRMED' })[requestedStatus] || requestedStatus;
+      if (requestedStatus === 'WL') {
+        query.waitlist = true;
+      } else if (requestedStatus === 'PE') {
+        query.status = 'PENDING';
+        query.waitlist = { $ne: true };
+      } else if (!validStatuses.includes(normalizedStatus)) {
         return res.status(400).json({ success: false, message: 'Invalid status value' });
-      query.status = status.toUpperCase();
+      } else {
+        query.status = normalizedStatus;
+      }
     }
 
     let from;
@@ -229,17 +264,43 @@ exports.getAll = async (req, res) => {
       };
     }
 
-    if (search) {
-      query.$or = [
-        { status: { $regex: search.trim(), $options: 'i' } },
-        { notes: { $regex: search.trim(), $options: 'i' } }
-      ];
+    const filters = [];
+    if (req.query.tab === 'UPCOMING') {
+      const startOfDay = new Date();
+      startOfDay.setUTCHours(0, 0, 0, 0);
+      filters.push({ status: { $in: ['PENDING', 'CONFIRMED'] }, date: { $gte: startOfDay } });
     }
+    const statusFilters = typeof req.query.filterStatuses === 'string' ? req.query.filterStatuses.split(',') : [];
+    const statusOptions = {
+      PE: { status: 'PENDING', waitlist: { $ne: true } },
+      CF: { status: 'CONFIRMED', waitlist: { $ne: true } },
+      WL: { waitlist: true },
+      COMPLETED: { status: 'COMPLETED', waitlist: { $ne: true } },
+      CANCELLED: { status: 'CANCELLED', waitlist: { $ne: true } }
+    };
+    if (statusFilters.length) {
+      if (statusFilters.some(value => !Object.hasOwn(statusOptions, value))) {
+        return res.status(400).json({ success: false, message: 'Invalid appointment filter status' });
+      }
+      filters.push({ $or: statusFilters.map(value => statusOptions[value]) });
+    }
+    const { term, regex } = parseAutocompleteQuery({ search });
+    if (term) {
+      const [patients, doctors] = await Promise.all([
+        Patient.distinct('_id', { clinicId: req.clinicId, $or: [
+          { firstName: regex }, { lastName: regex },
+          { $expr: { $regexMatch: { input: { $concat: [{ $ifNull: ['$firstName', ''] }, ' ', { $ifNull: ['$lastName', ''] }] }, regex: regex.source, options: 'i' } } }
+        ] }),
+        User.distinct('_id', { clinicId: req.clinicId, staffname: regex })
+      ]);
+      filters.push({ $or: [{ status: regex }, { notes: regex }, { patientId: { $in: patients } }, { doctorId: { $in: doctors } }] });
+    }
+    if (filters.length) query.$and = filters;
 
     const [data, count] = await Promise.all([
       Appointment.find(query)
         .populate('doctorId', 'staffname specialization')
-        .populate('patientId', 'name phone age gender')
+        .populate('patientId', 'firstName middleName lastName phone age gender')
         .populate('treatmentId', 'diagnosis medicines')
         .sort({ createdAt: -1, _id: -1 })
         .skip((pageNum - 1) * pageLimit)
@@ -311,6 +372,15 @@ exports.update = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Appointment not found' });
     }
 
+    if (safeUpdates.treatmentCategoryId != null) {
+      const category = await findTreatmentCategory(safeUpdates.treatmentCategoryId, req.clinicId);
+      if (!category) return res.status(400).json({ success: false, message: 'Select a treatment category from this clinic.' });
+      if (String(existingAppointment.treatmentCategoryId) !== String(category._id) &&
+          safeUpdates.durationMinutes === undefined && category.setAppointmentDuration) {
+        safeUpdates.durationMinutes = category.durationMinutes;
+      }
+    }
+
     if (safeUpdates.doctorId) {
       if (!mongoose.Types.ObjectId.isValid(safeUpdates.doctorId)) {
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });
@@ -318,7 +388,7 @@ exports.update = async (req, res) => {
       const doctor = await User.findOne({
         _id: safeUpdates.doctorId,
         clinicId: req.clinicId,
-        role: 'DOCTOR',
+        role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] },
         isActive: true
       }).select('_id');
       if (!doctor) return res.status(404).json({ success: false, message: 'Doctor not found in this clinic' });
@@ -341,12 +411,19 @@ exports.update = async (req, res) => {
     // ✅ Prevent direct CANCELLED via update — use DELETE /id instead
     if (safeUpdates.status) {
       const validStatuses = ['PENDING', 'CONFIRMED', 'COMPLETED'];
-      if (!validStatuses.includes(safeUpdates.status.toUpperCase()))
+      const requestedStatus = String(safeUpdates.status).trim().toUpperCase();
+      if (requestedStatus === 'WL') {
+        safeUpdates.status = 'PENDING';
+        safeUpdates.waitlist = true;
+      } else {
+        safeUpdates.status = ({ PE: 'PENDING', CF: 'CONFIRMED', CO: 'COMPLETED' })[requestedStatus] || requestedStatus;
+        if (requestedStatus === 'PE' || requestedStatus === 'CF') safeUpdates.waitlist = false;
+      }
+      if (!validStatuses.includes(safeUpdates.status))
         return res.status(400).json({
           success: false,
           message: 'Use DELETE /:id to cancel. Valid update statuses: PENDING, CONFIRMED, COMPLETED'
         });
-      safeUpdates.status = safeUpdates.status.toUpperCase();
       if (existingAppointment.treatmentId && safeUpdates.status !== 'COMPLETED') {
         return res.status(409).json({ success: false, message: 'Cannot change status after treatment is recorded' });
       }
@@ -510,7 +587,7 @@ exports.getCalendar = async (req, res) => {
     if (req.user.role === 'DOCTOR') {
       // Doctors only see their own appointments — ignore any doctorId param
       query.doctorId = req.user._id;
-    } else if (req.user.role === 'ADMIN' && doctorId) {
+    } else if (isClinicAdminRole(req.user.role) && doctorId) {
       // Admin can optionally filter by a specific doctor
       if (!mongoose.Types.ObjectId.isValid(doctorId))
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });

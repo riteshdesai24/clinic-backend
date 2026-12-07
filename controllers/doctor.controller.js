@@ -1,11 +1,23 @@
+const { decodeDropdownCode } = require('../utils/dropdownCodes');
+const { clinicAdminRoles } = require('../utils/clinicAdminRoles');
+const { profileRoleFor, withProfileRole } = require('../utils/publicProfileRole');
+const { readAccessMatrix } = require('../utils/accessMatrix');
+const { isValidAssetUrl } = require('../utils/userProfileFields');
+const readTeamMemberFields = require('../utils/teamMemberFields');
 const User = require('../models/User');
 const Appointment = require('../models/Appointment');
 const Attachment = require('../models/Attachment');
+const removeRecordAttachments = require('../utils/removeRecordAttachments');
 const mongoose = require('mongoose');
+const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const sendEmail = require('../utils/sendEmail');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
+
+const discardProfileUpload = async (file) => {
+  if (file?.path) await fs.promises.unlink(file.path).catch(() => {});
+};
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -102,17 +114,31 @@ const sendDoctorWelcomeEmails = async ({ doctor, admin, rawPassword }) => {
 
 exports.create = async (req, res) => {
   try {
+    const access = readAccessMatrix(req);
+    if (access.status) {
+      await discardProfileUpload(req.file);
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
     const { staffname, email, phone, specialization, available } = req.body;
+    const registrationNumber = typeof req.body.registrationNumber === 'string' ? req.body.registrationNumber.trim() : '';
 
     if (!staffname || !email) {
+      await discardProfileUpload(req.file);
       return res.status(400).json({
         success: false,
         message: 'Name and email are required'
       });
     }
 
+    if (!registrationNumber) {
+      await discardProfileUpload(req.file);
+      return res.status(400).json({ success: false, message: 'Medical licence number is required' });
+    }
+
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
+      await discardProfileUpload(req.file);
       return res.status(400).json({
         success: false,
         message: 'Invalid email format'
@@ -121,6 +147,7 @@ exports.create = async (req, res) => {
 
     const exists = await User.findOne({ email: email.trim().toLowerCase() });
     if (exists) {
+      await discardProfileUpload(req.file);
       return res.status(409).json({
         success: false,
         message: 'Email already exists'
@@ -132,10 +159,11 @@ exports.create = async (req, res) => {
     // ✅ Fetch ADMIN user as clinic — clinicId in token = ADMIN's _id
     const admin = await User.findOne({
       _id: clinicId,
-      role: 'ADMIN'
+      role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] }
     }).select('clinicName email');
 
     if (!admin) {
+      await discardProfileUpload(req.file);
       return res.status(404).json({
         success: false,
         message: 'Clinic admin not found'
@@ -145,14 +173,25 @@ exports.create = async (req, res) => {
     const rawPassword = generateStrongPassword();
     const hashedPassword = await bcrypt.hash(rawPassword, 12);
 
+    const profilePic = req.file
+      ? `${(process.env.API_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '')}/uploads/profiles/${req.file.filename}`
+      : req.body.profilePic;
+    if (profilePic !== undefined && !isValidAssetUrl(profilePic)) {
+      await discardProfileUpload(req.file);
+      return res.status(400).json({ success: false, message: 'profilePic must be a valid HTTP or HTTPS URL' });
+    }
     const doctor = await User.create({
+      ...readTeamMemberFields(req.body),
+      ...(access.value && { accessMatrix: access.value }),
       clinicId, // ✅ ADMIN's _id
       staffname: staffname.trim(),
       email: email.trim().toLowerCase(),
       phone: phone?.trim(),
       password: hashedPassword,
       role: 'DOCTOR',
+      profilePic,
       specialization: specialization?.trim(),
+      registrationNumber,
       available: available ?? true
     });
 
@@ -166,7 +205,7 @@ exports.create = async (req, res) => {
 
     logger.info(`Doctor created: ${doctor._id} for clinic admin: ${clinicId}`);
 
-    const { password: _pw, resetPasswordToken, resetPasswordExpire, ...safeDoctor } = doctor.toObject();
+    const { password: _pw, resetPasswordToken, resetPasswordExpire, ...safeDoctor } = withProfileRole(doctor);
 
     return res.status(201).json({
       success: true,
@@ -175,6 +214,13 @@ exports.create = async (req, res) => {
     });
 
   } catch (err) {
+    await discardProfileUpload(req.file);
+    if (err.name === 'ValidationError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    if (err.code === 11000 && err.keyPattern?.email) {
+      return res.status(409).json({ success: false, message: 'Email already exists' });
+    }
     logger.error('Create Doctor Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -197,16 +243,18 @@ exports.list = async (req, res) => {
 
     const query = {
       clinicId: req.clinicId,
-      role: 'DOCTOR'
+      isActive: true,
+      isDeleted: { $ne: true },
+      role: 'DOCTOR',
+      profileRole: { $ne: 'Owner and Doctor' }
     };
 
     if (specialization) {
       query.specialization = { $regex: specialization.trim(), $options: 'i' };
     }
 
-    if (search) {
-      query.staffname = { $regex: search.trim(), $options: 'i' };
-    }
+    const { term, regex } = parseAutocompleteQuery({ search });
+    if (term) query.$or = ['staffname', 'email', 'phone', 'specialization'].map(field => ({ [field]: regex }));
 
     if (active !== undefined) {
       query.available = active === 'true';
@@ -221,10 +269,15 @@ exports.list = async (req, res) => {
         : { $lt: new mongoose.Types.ObjectId(cursor) };
     }
 
-    const doctors = await User.find(query)
-      .select('-password -resetPasswordToken -resetPasswordExpire')
-      .sort({ _id: sort === 'asc' ? 1 : -1 })
-      .limit(pageLimit + 1);
+    const page = cursor || req.query.page === undefined ? null : Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const [doctors, totalRecords] = await Promise.all([
+      User.find(query)
+        .select('-password -resetPasswordToken -resetPasswordExpire')
+        .sort({ _id: sort === 'asc' ? 1 : -1 })
+        .skip(page === null ? 0 : (page - 1) * pageLimit)
+        .limit(pageLimit + 1),
+      page === null ? null : User.countDocuments(query)
+    ]);
 
     const hasNextPage = doctors.length > pageLimit;
     if (hasNextPage) doctors.pop();
@@ -233,10 +286,11 @@ exports.list = async (req, res) => {
 
     return res.json({
       success: true,
-      count: doctors.length,
+      count: totalRecords ?? doctors.length,
+      ...(page !== null && { page, limit: pageLimit, totalPages: Math.ceil(totalRecords / pageLimit) }),
       hasNextPage,
       nextCursor,
-      data: doctors
+      data: doctors.map(withProfileRole)
     });
 
   } catch (err) {
@@ -248,19 +302,28 @@ exports.list = async (req, res) => {
 exports.autocomplete = async (req, res) => {
   try {
     const { term, regex, limit } = parseAutocompleteQuery(req.query);
-    if (!term) return res.json({ success: true, count: 0, data: [] });
-
-    const doctors = await User.find({
-      clinicId: req.clinicId,
-      role: 'DOCTOR',
-      isActive: true,
+    const clinicDoctors = {
       $or: [
-        { staffname: regex },
-        { email: regex },
-        { specialization: regex }
+        { clinicId: req.clinicId, role: 'DOCTOR' },
+        { _id: req.clinicId, role: { $in: clinicAdminRoles } }
       ]
-    })
-      .select('staffname email phone specialization available')
+    };
+    const conditions = [clinicDoctors];
+    if (term) {
+      conditions.push(
+        {
+          $or: [
+            { staffname: regex },
+            { firstName: regex },
+            { lastName: regex },
+            { email: regex },
+            { specialization: regex }
+          ]
+        }
+      );
+    }
+    const doctors = await User.find({ isDeleted: { $ne: true }, isActive: true, $and: conditions })
+      .select('staffname firstName lastName email phone specialization available role profileRole')
       .sort({ staffname: 1 })
       .limit(limit)
       .lean();
@@ -268,10 +331,11 @@ exports.autocomplete = async (req, res) => {
     const data = doctors.map((doctor) => ({
       id: doctor._id,
       value: doctor._id,
-      label: doctor.staffname,
+      label: doctor.staffname || [doctor.firstName, doctor.lastName].filter(Boolean).join(' '),
       subtitle: doctor.specialization || doctor.email,
       email: doctor.email,
       phone: doctor.phone,
+      profileRole: profileRoleFor(doctor),
       specialization: doctor.specialization,
       available: doctor.available
     }));
@@ -296,7 +360,13 @@ exports.getById = async (req, res) => {
     const doctor = await User.findOne({
       _id: id,
       clinicId: req.clinicId,
-      role: 'DOCTOR'
+      isActive: true,
+      isDeleted: { $ne: true },
+      $or: [
+        { role: 'DOCTOR' },
+        { role: 'ADMIN_DOCTOR' },
+        { role: 'ADMIN' }
+      ]
     }).select('-password -resetPasswordToken -resetPasswordExpire');
 
     if (!doctor) {
@@ -317,7 +387,7 @@ exports.getById = async (req, res) => {
     return res.json({
       success: true,
       data: {
-        doctor,
+        doctor: withProfileRole(doctor),
         documents: documents.map((document) => ({
           id: document._id,
           originalName: document.originalName,
@@ -342,10 +412,22 @@ exports.getById = async (req, res) => {
 
 exports.update = async (req, res) => {
   try {
+    const access = readAccessMatrix(req);
+    if (access.status) {
+      await discardProfileUpload(req.file);
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
     const { id } = req.params;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
+      await discardProfileUpload(req.file);
       return res.status(400).json({ success: false, message: 'Invalid doctor ID' });
+    }
+
+    if (Object.keys(req.body).some((key) => key.startsWith('$') || key.startsWith('accessMatrix.'))) {
+      await discardProfileUpload(req.file);
+      return res.status(400).json({ success: false, message: 'Invalid update fields.' });
     }
 
     // ✅ Strip sensitive fields — can never be updated via this endpoint
@@ -356,13 +438,35 @@ exports.update = async (req, res) => {
       resetPasswordToken,
       resetPasswordExpire,
       plan,
+      accessMatrix,
       ...safeUpdates
     } = req.body;
+
+    if (access.value) safeUpdates.accessMatrix = access.value;
+    if (typeof safeUpdates.profileRole === 'string') {
+      safeUpdates.profileRole = decodeDropdownCode('profileRole', safeUpdates.profileRole.trim());
+    }
+
+    if (req.file) {
+      safeUpdates.profilePic = `${(process.env.API_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '')}/uploads/profiles/${req.file.filename}`;
+    } else if (safeUpdates.profilePic !== undefined && !isValidAssetUrl(safeUpdates.profilePic)) {
+      return res.status(400).json({ success: false, message: 'profilePic must be a valid HTTP or HTTPS URL' });
+    }
+
+    if (Object.hasOwn(safeUpdates, 'registrationNumber')) {
+      const value = safeUpdates.registrationNumber;
+      if (typeof value !== 'string' || !value.trim()) {
+        await discardProfileUpload(req.file);
+        return res.status(400).json({ success: false, message: 'Medical licence number is required' });
+      }
+      safeUpdates.registrationNumber = value.trim();
+    }
 
     if (safeUpdates.email) {
       safeUpdates.email = safeUpdates.email.trim().toLowerCase();
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       if (!emailRegex.test(safeUpdates.email)) {
+        await discardProfileUpload(req.file);
         return res.status(400).json({ success: false, message: 'Invalid email format' });
       }
 
@@ -371,17 +475,19 @@ exports.update = async (req, res) => {
         _id: { $ne: id }
       });
       if (emailExists) {
+        await discardProfileUpload(req.file);
         return res.status(409).json({ success: false, message: 'Email already in use' });
       }
     }
 
     const doctor = await User.findOneAndUpdate(
-      { _id: id, clinicId: req.clinicId, role: 'DOCTOR' },
+      { _id: id, clinicId: req.clinicId, role: access.value ? 'DOCTOR' : { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } },
       safeUpdates,
       { new: true, runValidators: true }
     ).select('-password -resetPasswordToken -resetPasswordExpire');
 
     if (!doctor) {
+      await discardProfileUpload(req.file);
       return res.status(404).json({ success: false, message: 'Doctor not found' });
     }
 
@@ -390,10 +496,11 @@ exports.update = async (req, res) => {
     return res.json({
       success: true,
       message: 'Doctor updated successfully',
-      data: doctor
+      data: withProfileRole(doctor)
     });
 
   } catch (err) {
+    await discardProfileUpload(req.file);
     logger.error('Update Doctor Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -430,6 +537,8 @@ exports.remove = async (req, res) => {
     if (!doctor) {
       return res.status(404).json({ success: false, message: 'Doctor not found' });
     }
+
+    await removeRecordAttachments({ clinicId: req.clinicId, recordType: 'doctor', recordId: doctor._id });
 
     logger.info(`Doctor deleted: ${id} by admin: ${req.user._id}`);
 

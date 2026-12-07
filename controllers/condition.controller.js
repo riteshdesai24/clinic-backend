@@ -1,3 +1,4 @@
+const { parseAutocompleteQuery } = require('../utils/autocomplete');
 const mongoose = require('mongoose');
 const Condition = require('../models/Condition');
 
@@ -30,6 +31,8 @@ exports.getAll = async (req, res) => {
       query.type = req.query.type;
     }
     if (req.query.status) query.status = req.query.status;
+    const { term, regex } = parseAutocompleteQuery(req.query);
+    if (term) query.$or = ['name', 'description', 'status'].map(field => ({ [field]: regex }));
     const [data, count] = await Promise.all([
       Condition.find(query)
         .sort({ createdAt: -1, _id: -1 })

@@ -154,15 +154,23 @@ exports.getMyAttendance = async (req, res) => {
       if (to) query.date.$lte = to;
     }
 
+    if (cursor && !mongoose.isValidObjectId(cursor)) {
+      return res.status(400).json({ success: false, message: 'Invalid cursor' });
+    }
     if (cursor) {
       query._id = { $lt: new mongoose.Types.ObjectId(cursor) };
     }
 
-    const pageLimit = parseInt(limit);
+    const pageLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
 
-    const records = await Attendance.find(query)
-      .sort({ date: -1, _id: -1 })
-      .limit(pageLimit + 1);
+    const page = cursor || req.query.page === undefined ? null : Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const [records, totalRecords] = await Promise.all([
+      Attendance.find(query)
+        .sort({ date: -1, _id: -1 })
+        .skip(page === null ? 0 : (page - 1) * pageLimit)
+        .limit(pageLimit + 1),
+      page === null ? null : Attendance.countDocuments(query)
+    ]);
 
     const hasNextPage = records.length > pageLimit;
     if (hasNextPage) records.pop();
@@ -171,7 +179,8 @@ exports.getMyAttendance = async (req, res) => {
 
     return res.json({
       success: true,
-      count: records.length,
+      count: totalRecords ?? records.length,
+      ...(page !== null && { page, limit: pageLimit, totalPages: Math.ceil(totalRecords / pageLimit) }),
       hasNextPage,
       nextCursor,
       data: records
@@ -240,16 +249,24 @@ exports.listAttendance = async (req, res) => {
       if (to) query.date.$lte = to;
     }
 
+    if (cursor && !mongoose.isValidObjectId(cursor)) {
+      return res.status(400).json({ success: false, message: 'Invalid cursor' });
+    }
     if (cursor) {
       query._id = { $lt: new mongoose.Types.ObjectId(cursor) };
     }
 
-    const pageLimit = parseInt(limit);
+    const pageLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
 
-    const records = await Attendance.find(query)
-      .populate('staffId', 'staffname email role')
-      .sort({ date: -1, _id: -1 })
-      .limit(pageLimit + 1);
+    const page = cursor || req.query.page === undefined ? null : Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const [records, totalRecords] = await Promise.all([
+      Attendance.find(query)
+        .populate('staffId', 'staffname email role')
+        .sort({ date: -1, _id: -1 })
+        .skip(page === null ? 0 : (page - 1) * pageLimit)
+        .limit(pageLimit + 1),
+      page === null ? null : Attendance.countDocuments(query)
+    ]);
 
     const hasNextPage = records.length > pageLimit;
     if (hasNextPage) records.pop();
@@ -258,7 +275,8 @@ exports.listAttendance = async (req, res) => {
 
     return res.json({
       success: true,
-      count: records.length,
+      count: totalRecords ?? records.length,
+      ...(page !== null && { page, limit: pageLimit, totalPages: Math.ceil(totalRecords / pageLimit) }),
       hasNextPage,
       nextCursor,
       data: records

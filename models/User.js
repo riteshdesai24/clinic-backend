@@ -1,4 +1,22 @@
+const { clinicAdminRoles } = require('../utils/clinicAdminRoles');
 const mongoose = require('mongoose');
+
+const { days, timeFields, timePattern } = require('../utils/userProfileFields');
+
+const WorkingDaySchema = new mongoose.Schema({
+  working: { type: Boolean, required: true },
+  ...Object.fromEntries(timeFields.map((field) => [field, { type: String, match: timePattern }]))
+}, { _id: false });
+
+const WorkingWeekSchema = new mongoose.Schema(
+  Object.fromEntries(days.map((day) => [day, WorkingDaySchema])),
+  { _id: false }
+);
+
+const SpecialWorkingHoursSchema = new mongoose.Schema({
+  enabled: { type: Boolean, default: false },
+  workingHours: WorkingWeekSchema
+}, { _id: false });
 
 const UserSchema = new mongoose.Schema(
   {
@@ -10,6 +28,14 @@ const UserSchema = new mongoose.Schema(
       index: true
     },
 
+    // Link to the dedicated Clinic document. `clinicId` remains the user-based
+    // tenant scope used by existing clinic data and APIs.
+    clinicRecordId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Clinic',
+      index: true
+    },
+
     staffname: {
       type: String,
       trim: true
@@ -17,8 +43,6 @@ const UserSchema = new mongoose.Schema(
 
     email: {
       type: String,
-      unique: true,
-      required: true,
       lowercase: true,
       trim: true
     },
@@ -27,6 +51,59 @@ const UserSchema = new mongoose.Schema(
       type: String,
       trim: true
     },
+    phone2: { type: String, trim: true },
+    uniqueId: { type: String, trim: true, unique: true, sparse: true },
+
+    // Staff profile and employment details
+    firstName: { type: String, trim: true },
+    lastName: { type: String, trim: true },
+    center: { type: String, trim: true },
+    title: { type: String, trim: true },
+    middleNames: { type: String, trim: true },
+    phoneCountryCode: { type: String, trim: true },
+    phone2CountryCode: { type: String, trim: true },
+    workEmail: { type: String, trim: true, lowercase: true },
+    profileRole: { type: String, trim: true },
+    isConsultant: { type: Boolean, default: false },
+    isOrthodontist: { type: Boolean, default: false },
+    isTeleCaller: { type: Boolean, default: false },
+    isMarketing: { type: Boolean, default: false },
+    isAccountant: { type: Boolean, default: false },
+    loginEnabled: { type: Boolean, default: true },
+    mobileAppAccessEnabled: { type: Boolean, default: true },
+    workingHours: WorkingWeekSchema,
+    specialWorkingHours1: SpecialWorkingHoursSchema,
+    specialWorkingHours2: SpecialWorkingHoursSchema,
+    registrationAuthority: { type: String, trim: true },
+    dateOfBirth: { type: Date },
+    gender: { type: String, trim: true },
+    address: { type: String, trim: true },
+    postalCode: { type: String, trim: true },
+    emergencyContactName: { type: String, trim: true },
+    emergencyContactPhone: { type: String, trim: true },
+    emergencyRelationship: { type: String, trim: true },
+    secondarySpecialization: { type: String, trim: true },
+    registrationNumber: { type: String, trim: true },
+    licenseExpiryDate: { type: Date },
+    qualifications: { type: String, trim: true },
+    yearsExperience: { type: Number, min: 0 },
+    education: { type: String, trim: true },
+    certifications: { type: String, trim: true },
+    profession: { type: String, trim: true },
+    department: { type: String, trim: true },
+    position: { type: String, trim: true },
+    consultationFee: { type: Number, min: 0 },
+    professionalBio: { type: String, trim: true },
+    employmentType: { type: String, trim: true },
+    joiningDate: { type: Date },
+    employeeId: { type: String, trim: true },
+    employmentStatus: { type: String, trim: true },
+    username: { type: String, trim: true },
+    whatsapp: { type: String, trim: true },
+    website: { type: String, trim: true },
+    accessMatrix: { type: mongoose.Schema.Types.Mixed },
+    accessLevel: { type: String, trim: true },
+    accountStatus: { type: String, trim: true },
 
     password: {
       type: String,
@@ -36,7 +113,7 @@ const UserSchema = new mongoose.Schema(
 
     role: {
       type: String,
-      enum: ['ADMIN', 'STAFF', 'DOCTOR'],
+      enum: [...clinicAdminRoles, 'STAFF', 'DOCTOR'],
       default: 'ADMIN'
     },
 
@@ -49,6 +126,17 @@ const UserSchema = new mongoose.Schema(
 
     planActivatedAt: Date,
     planExpiresAt: Date,
+
+    isDoctorListVisible: { type: Boolean, default: false },
+    isDeleted: { type: Boolean, default: false, index: true },
+    deletedAt: Date,
+    profilePic: { type: String, trim: true },
+    clinicLogo: { type: String, trim: true },
+    documents: [{
+      docId: { type: String, trim: true },
+      name: { type: String, trim: true },
+      url: { type: String, trim: true }
+    }],
 
     // Only meaningful on ADMIN users
     clinicName: {
@@ -79,6 +167,10 @@ const UserSchema = new mongoose.Schema(
 
     logoUpdatedAt: Date,
 
+    profilePicContentType: { type: String, select: false },
+    profilePicContent: { type: Buffer, select: false },
+    profilePicUpdatedAt: Date,
+
     // Doctor-only fields
     specialization: {
       type: String,
@@ -100,6 +192,15 @@ const UserSchema = new mongoose.Schema(
     resetPasswordExpire: Date
   },
   { timestamps: true }
+);
+
+UserSchema.index(
+  { phone: 1 },
+  { unique: true, partialFilterExpression: { role: 'ADMIN', phone: { $type: 'string' } } }
+);
+UserSchema.index(
+  { email: 1 },
+  { unique: true, partialFilterExpression: { email: { $type: 'string' } } }
 );
 
 module.exports = mongoose.model('User', UserSchema);

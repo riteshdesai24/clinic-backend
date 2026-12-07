@@ -1,5 +1,6 @@
 require('dotenv').config();
 const express = require('express');
+const path = require('path');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -54,6 +55,8 @@ app.use(express.json({
   verify: (req, res, buf) => { req.rawBody = buf; }
 }));
 app.use(express.urlencoded({ extended: true, limit: '10kb' }));
+app.use('/uploads/admin', express.static(path.resolve(process.env.ADMIN_UPLOAD_DIR || path.join(__dirname, 'uploads', 'admin')), { dotfiles: 'deny', index: false }));
+app.use('/uploads/profiles', express.static(path.resolve(process.env.PROFILE_UPLOAD_DIR || path.join(__dirname, 'uploads', 'profiles')), { dotfiles: 'deny', index: false }));
 
 // ✅ MongoDB connection
 mongoose.connect(process.env.MONGO_URI)
@@ -70,6 +73,7 @@ app.get('/api', (req, res) => {
 
 // ✅ Routes
 app.use('/api/auth',         require('./routes/auth.routes'));
+app.use('/api/admin',        require('./routes/admin.routes'));
 app.use('/api/profile',      require('./routes/profile.routes'));
 app.use('/api/locations',    require('./routes/location-master.routes'));
 app.use('/api/users',        require('./routes/user.routes'));

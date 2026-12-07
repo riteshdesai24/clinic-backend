@@ -1,3 +1,4 @@
+const { withProfileRole } = require('./publicProfileRole');
 const PROFILE_FIELDS = ['phone', 'email', 'address1', 'address2', 'address3', 'country', 'countryId', 'state', 'stateId', 'city', 'cityId', 'pincode'];
 
 const toObject = (value) => value?.toObject ? value.toObject() : value || {};
@@ -9,8 +10,9 @@ const dataUrlFor = (user) => user?.logoContent && user?.logoContentType
 const safeUserData = (user, logoUrl) => {
   const {
     password, resetPasswordToken, resetPasswordExpire, logoContent, logoContentType,
+    username, suffix, shortName, nickname, publicDisplayName, telegram,
     ...safeUser
-  } = toObject(user);
+  } = withProfileRole(toObject(user));
   return { ...safeUser, logoUrl: logoUrl || null };
 };
 

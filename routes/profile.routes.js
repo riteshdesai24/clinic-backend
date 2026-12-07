@@ -10,9 +10,11 @@ router.get('/', controller.getCurrent);
 router.get('/locations/countries', locationController.countries);
 router.get('/locations/states', locationController.states);
 router.get('/locations/cities', locationController.cities);
-router.put('/', logoUpload, controller.updateCurrent);
+router.route('/')
+  .post(logoUpload, controller.updateCurrent)
+  .put(logoUpload, controller.updateCurrent);
 router.delete('/', controller.deactivateCurrent);
-router.put('/logo', allowRoles('ADMIN'), logoUpload, controller.updateLogo);
+router.put('/logo', allowRoles('ADMIN'), controller.updateLogo);
 router.get('/logo', controller.getLogo);
 router.delete('/logo', allowRoles('ADMIN'), controller.deleteLogo);
 

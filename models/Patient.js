@@ -32,6 +32,8 @@ const PatientSchema = new mongoose.Schema(
       uppercase: true,
       trim: true
     },
+    alternatePhone: { type: String, trim: true },
+    preferredContactMethod: { type: String, trim: true, default: 'PHONE' },
 
     // ── Contact ─────────────────────────────────────────────
     phone: { type: String, required: true, trim: true },
@@ -43,7 +45,9 @@ const PatientSchema = new mongoose.Schema(
     areaCode: { type: String, trim: true },
 
     emergencyContactName: { type: String, trim: true },
+    emergencyRelationship: { type: String, trim: true },
     emergencyContactNumber: { type: String, trim: true },
+    emergencyContactEmail: { type: String, lowercase: true, trim: true },
     spouseName: { type: String, trim: true },
     spouseContactNumber: { type: String, trim: true },
     generalPractitioner: { type: String, trim: true },
@@ -63,6 +67,16 @@ const PatientSchema = new mongoose.Schema(
     medicalConditions: [{ type: String, trim: true }],
     dentalConditions: [{ type: String, trim: true }],
     currentMedications: { type: String, trim: true },
+    chronicConditions: { type: String, trim: true },
+    height: { type: Number, min: 0 },
+    weight: { type: Number, min: 0 },
+    pastSurgeries: { type: String, trim: true },
+    previousHospitalizations: { type: String, trim: true },
+    familyHistory: { type: String, trim: true },
+    smokingStatus: { type: String, trim: true },
+    alcoholConsumption: { type: String, trim: true },
+    exerciseFrequency: { type: String, trim: true },
+    dietaryHabits: { type: String, trim: true },
     allergicTo: { type: String, trim: true },
     habits: { type: String, trim: true },
 
@@ -71,6 +85,22 @@ const PatientSchema = new mongoose.Schema(
     insuranceSubCompany: { type: String, trim: true },
     insurancePolicy: { type: String, trim: true },
     insuranceIdNumber: { type: String, trim: true },
+    insuranceGroupNumber: { type: String, trim: true },
+    policyHolderName: { type: String, trim: true },
+    insuranceRelationship: { type: String, trim: true, default: 'SELF' },
+    insurancePhone: { type: String, trim: true },
+    secondaryInsuranceProvider: { type: String, trim: true },
+    secondaryInsurancePolicy: { type: String, trim: true },
+    billingMethod: { type: String, trim: true },
+    paymentCreditCard: { type: Boolean, default: false },
+    paymentDebitCard: { type: Boolean, default: false },
+    paymentCash: { type: Boolean, default: false },
+    paymentCheck: { type: Boolean, default: false },
+    paymentOnline: { type: Boolean, default: false },
+    communicationReminders: { type: Boolean, default: false },
+    communicationLabResults: { type: Boolean, default: false },
+    communicationPrescriptions: { type: Boolean, default: false },
+    communicationNewsletter: { type: Boolean, default: false },
 
     // ── Demographics ────────────────────────────────────────
     language: { type: String, trim: true, default: 'ENGLISH' },
@@ -80,6 +110,23 @@ const PatientSchema = new mongoose.Schema(
     race: { type: String, trim: true },
     bloodGroup: { type: String, trim: true },
     discProfile: { type: String, trim: true },
+
+    importDetails: {
+      sourcePatientId: String,
+      sourceName: String,
+      anniversary: Date,
+      patientGroup: String,
+      rateCard: String,
+      membership: String,
+      membershipExpiry: Date,
+      source: String,
+      sourceType: String,
+      sourceCreatedAt: Date,
+      sourceCreatedBy: String,
+      sourceUpdatedAt: Date,
+      sourceUpdatedBy: String,
+      notes: String
+    },
 
     isActive: {
       type: Boolean,

@@ -2,6 +2,12 @@ const mongoose = require('mongoose');
 
 const insuranceSchema = new mongoose.Schema(
   {
+    clinicId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true
+    },
     insuranceCompany: {
       type: String,
       trim: true
@@ -13,9 +19,6 @@ const insuranceSchema = new mongoose.Schema(
     insurancePolicy: {
       type: String,
       trim: true,
-      unique: true,
-      sparse: true,
-      index: true
     },
     insuranceIdNumber: {
       type: String,
@@ -82,6 +85,11 @@ const insuranceSchema = new mongoose.Schema(
     }
   },
   { timestamps: true }
+);
+
+insuranceSchema.index(
+  { clinicId: 1, insurancePolicy: 1 },
+  { unique: true, partialFilterExpression: { insurancePolicy: { $type: 'string' } } }
 );
 
 module.exports = mongoose.model('Insurance', insuranceSchema);

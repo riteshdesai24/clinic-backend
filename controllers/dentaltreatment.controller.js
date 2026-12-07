@@ -1,47 +1,87 @@
+const { parseAutocompleteQuery } = require('../utils/autocomplete');
 const TreatmentType = require('../models/TreatmentType');
+const Treatment = require('../models/Treatment');
+const TreatmentCategory = require('../models/TreatmentCategory');
 const mongoose = require('mongoose');
 const logger = require('../utils/logger');
+
+const normalizeStatus = (status) => {
+  if (typeof status !== 'string') return null;
+  const value = status.trim().toUpperCase();
+  if (value === 'AC' || value === 'ACTIVE') return 'ACTIVE';
+  if (value === 'IN' || value === 'INACTIVE') return 'INACTIVE';
+  return null;
+};
+
+async function readTreatment(body, clinicId, creating = false) {
+  const fields = [
+    'name', 'description', 'duration', 'price', 'status', 'treatmentCategoryId',
+    'codeType', 'code', 'perUnit', 'taxRate', 'usualSittings', 'treatmentCode',
+    'smsEnabled', 'whatsappEnabled', 'labTaskApplicable'
+  ];
+  const data = Object.fromEntries(fields.filter(field => Object.hasOwn(body, field)).map(field => [field, body[field]]));
+  if ((creating || data.name !== undefined) && (typeof data.name !== 'string' || !data.name.trim())) {
+    return { error: 'Treatment name is required.' };
+  }
+  for (const field of ['name', 'description', 'code', 'treatmentCode']) {
+    if (!Object.hasOwn(data, field)) continue;
+    if (typeof data[field] !== 'string') return { error: `${field} must be text.` };
+    data[field] = data[field].trim();
+  }
+
+  if (creating || Object.hasOwn(data, 'treatmentCategoryId')) {
+    const id = data.treatmentCategoryId;
+    if (typeof id !== 'string' || !mongoose.isValidObjectId(id) || !await TreatmentCategory.exists({ _id: id, clinicId })) {
+      return { error: 'Select a treatment category from this clinic.' };
+    }
+  }
+  if ((creating || Object.hasOwn(data, 'codeType')) && !['HS', 'SA'].includes(data.codeType)) {
+    return { error: 'Select HSN or SAC as the code type.' };
+  }
+  for (const field of ['perUnit', 'smsEnabled', 'whatsappEnabled', 'labTaskApplicable']) {
+    if (Object.hasOwn(data, field) && typeof data[field] !== 'boolean') return { error: `${field} must be true or false.` };
+  }
+  if (Object.hasOwn(data, 'usualSittings') && (!Number.isSafeInteger(data.usualSittings) || data.usualSittings < 1)) {
+    return { error: 'Usual number of sittings must be a positive whole number.' };
+  }
+  for (const field of ['price', 'duration', 'taxRate']) {
+    if (data[field] == null) continue;
+    if (!Number.isFinite(data[field]) || data[field] < 0 || (field === 'taxRate' && data[field] > 100)) {
+      return { error: field === 'taxRate' ? 'Tax rate must be between 0 and 100.' : `${field} must be a non-negative number.` };
+    }
+  }
+  if (Object.hasOwn(data, 'status')) {
+    data.status = normalizeStatus(data.status);
+    if (!data.status) return { error: 'Invalid status value.' };
+  }
+  return { data };
+}
 
 // ─── Create Treatment Master ────────────────────────────────────────────────
 
 exports.create = async (req, res) => {
   try {
-    const { name, description, duration, price, status } = req.body;
-
-    if (!name) {
-      return res.status(400).json({
-        success: false,
-        message: 'name is required'
-      });
-    }
-
-    if (price !== undefined && price !== null && (typeof price !== 'number' || price < 0)) {
-      return res.status(400).json({
-        success: false,
-        message: 'price must be a non-negative number'
-      });
-    }
-
-    // ✅ Validate duration if provided
-    if (duration !== undefined && duration !== null) {
-      if (typeof duration !== 'number' || duration < 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'duration must be a non-negative number (in minutes)'
-        });
-      }
-    }
-
     const clinicId = req.clinicId;
-
-    const treatmentMaster = await TreatmentType.create({
-      clinicId,
-      name: name.trim(),
-      description: description?.trim(),
-      duration,
-      price,
-      status: status || 'ACTIVE'
-    });
+    const { data, error } = await readTreatment(req.body, clinicId, true);
+    if (error) return res.status(400).json({ success: false, message: error });
+    const fields = { ...data, clinicId, workbookDetails: req.treatmentImportDetails };
+    let treatmentMaster;
+    if (req.isTreatmentWorkbookImport) {
+      const identity = { clinicId, treatmentCategoryId: data.treatmentCategoryId, name: data.name };
+      const now = new Date();
+      const result = await TreatmentType.findOneAndUpdate(identity, {
+        $setOnInsert: { ...fields, createdAt: now, updatedAt: now }
+      }, {
+        upsert: true, new: true, runValidators: true, includeResultMetadata: true,
+        collation: { locale: 'en', strength: 2 }, timestamps: false
+      });
+      if (result.lastErrorObject.updatedExisting) {
+        return res.status(409).json({ success: false, message: 'This treatment already exists in this category.' });
+      }
+      treatmentMaster = result.value;
+    } else {
+      treatmentMaster = await TreatmentType.create(fields);
+    }
 
     logger.info(`Treatment Master created: ${treatmentMaster._id}`);
 
@@ -65,7 +105,10 @@ exports.getAll = async (req, res) => {
       page = 1,
       limit = 10,
       search,
-      status
+      treatmentCategoryId,
+      status,
+      sortBy,
+      sortDirection
     } = req.query;
 
     const pageNum = Math.max(parseInt(page) || 1, 1);
@@ -76,26 +119,40 @@ exports.getAll = async (req, res) => {
     const query = { $or: [{ clinicId }, { clinicId: null }] };
 
     if (status) {
-      if (!['ACTIVE', 'INACTIVE'].includes(status)) {
-        return res.status(400).json({ success: false, message: 'Invalid status value' });
+      query.status = normalizeStatus(status);
+      if (!query.status) return res.status(400).json({ success: false, message: 'Invalid status value' });
+    }
+    if (treatmentCategoryId !== undefined) {
+      if (typeof treatmentCategoryId !== 'string' || !mongoose.isValidObjectId(treatmentCategoryId)) {
+        return res.status(400).json({ success: false, message: 'Invalid treatment category ID' });
       }
-      query.status = status;
+      query.treatmentCategoryId = treatmentCategoryId;
     }
 
-    if (search) {
-      query.$and = [{ $or: [
-        { name: { $regex: search.trim(), $options: 'i' } },
-        { description: { $regex: search.trim(), $options: 'i' } }
-      ] }];
-    }
+    const { term, regex } = parseAutocompleteQuery({ search });
+    if (term) query.$and = [{ $or: [{ name: regex }, { description: regex }, { code: regex }, { treatmentCode: regex }] }];
 
-    const [data, count] = await Promise.all([
-      TreatmentType.find(query)
-        .sort({ createdAt: -1, _id: -1 })
-        .skip((pageNum - 1) * pageLimit)
-        .limit(pageLimit),
-      TreatmentType.countDocuments(query)
-    ]);
+    const offset = (pageNum - 1) * pageLimit;
+    const direction = sortDirection === 'desc' ? -1 : 1;
+    const find = TreatmentType.find(query);
+    const sort = sortBy === 'name' ? { name: direction, _id: direction } : { createdAt: -1, _id: -1 };
+    const pageQuery = sortBy === 'category'
+      ? TreatmentType.aggregate([
+        { $match: find.cast(TreatmentType) },
+        { $lookup: {
+          from: TreatmentCategory.collection.name,
+          localField: 'treatmentCategoryId',
+          foreignField: '_id',
+          pipeline: [{ $match: { clinicId: new mongoose.Types.ObjectId(String(clinicId)) } }, { $project: { name: 1 } }],
+          as: '_category'
+        } },
+        { $sort: { '_category.name': direction, name: 1, _id: 1 } },
+        { $skip: offset },
+        { $limit: pageLimit },
+        { $unset: '_category' }
+      ]).collation({ locale: 'en', strength: 2 })
+      : find.sort(sort).skip(offset).limit(pageLimit);
+    const [data, count] = await Promise.all([pageQuery, TreatmentType.countDocuments(query)]);
 
     return res.json({
       success: true,
@@ -149,38 +206,8 @@ exports.update = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
-    // ✅ Prevent clinicId from being changed
-    const { clinicId, ...safeUpdates } = req.body;
-
-    // ✅ Validate price if provided
-    if (safeUpdates.price !== undefined) {
-      if (typeof safeUpdates.price !== 'number' || safeUpdates.price < 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'price must be a non-negative number'
-        });
-      }
-    }
-
-    // ✅ Validate duration if provided
-    if (safeUpdates.duration !== undefined && safeUpdates.duration !== null) {
-      if (typeof safeUpdates.duration !== 'number' || safeUpdates.duration < 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'duration must be a non-negative number (in minutes)'
-        });
-      }
-    }
-
-    // ✅ Validate status if provided
-    if (safeUpdates.status) {
-      if (!['ACTIVE', 'INACTIVE'].includes(safeUpdates.status)) {
-        return res.status(400).json({ success: false, message: 'Invalid status value' });
-      }
-    }
-
-    if (safeUpdates.name) safeUpdates.name = safeUpdates.name.trim();
-    if (safeUpdates.description) safeUpdates.description = safeUpdates.description.trim();
+    const { data: safeUpdates, error } = await readTreatment(req.body, req.clinicId);
+    if (error) return res.status(400).json({ success: false, message: error });
 
     const treatmentMaster = await TreatmentType.findOneAndUpdate(
       { _id: id, clinicId: req.clinicId },
@@ -214,6 +241,14 @@ exports.remove = async (req, res) => {
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
+    }
+
+    const inUse = await Treatment.exists({
+      clinicId: req.clinicId,
+      $or: [{ treatmentMasterId: id }, { 'treatments.treatmentMasterId': id }]
+    });
+    if (inUse) {
+      return res.status(409).json({ success: false, message: 'This treatment master is used by a patient treatment.' });
     }
 
     const treatmentMaster = await TreatmentType.findOneAndDelete({

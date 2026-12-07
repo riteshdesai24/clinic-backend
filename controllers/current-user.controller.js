@@ -4,8 +4,9 @@ const clinicApiResponse = require('../utils/clinicApiResponse');
 exports.getCurrentUser = async (req, res) => {
   try {
     const user = req.user;
-    const clinicOwnerId = user.role === 'ADMIN' ? user._id : user.clinicId;
-    const clinicOwner = user.role === 'ADMIN'
+    const isClinicAdmin = ['ADMIN', 'ADMIN_DOCTOR'].includes(user.role);
+    const clinicOwnerId = isClinicAdmin ? user._id : user.clinicId;
+    const clinicOwner = isClinicAdmin
       ? user
       : (clinicOwnerId
         ? await User.findById(clinicOwnerId).select(

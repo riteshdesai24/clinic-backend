@@ -1,6 +1,7 @@
 const Patient = require('../models/Patient');
 const Appointment = require('../models/Appointment');
 const Attachment = require('../models/Attachment');
+const removeRecordAttachments = require('../utils/removeRecordAttachments');
 const mongoose = require('mongoose');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
@@ -11,19 +12,28 @@ const ALLOWED_FIELDS = [
   'title', 'firstName', 'middleName', 'lastName', 'suffix',
   'gender', 'dob', 'age', 'maritalStatus',
 
-  'phone', 'email', 'whatsappNumber', 'otherMobile', 'workEmail',
+  'phone', 'email', 'alternatePhone', 'preferredContactMethod',
+  'whatsappNumber', 'otherMobile', 'workEmail',
   'landlineNumber', 'areaCode',
-  'emergencyContactName', 'emergencyContactNumber',
+  'emergencyContactName', 'emergencyRelationship', 'emergencyContactNumber',
+  'emergencyContactEmail',
   'spouseName', 'spouseContactNumber', 'generalPractitioner',
 
   'address1', 'address2', 'address3', 'locality', 'city', 'state',
   'country', 'pincode',
 
   'medicalAllergies', 'medicalConditions', 'dentalConditions',
-  'currentMedications', 'allergicTo', 'habits',
+  'currentMedications', 'chronicConditions', 'height', 'weight', 'pastSurgeries',
+  'previousHospitalizations', 'familyHistory', 'smokingStatus',
+  'alcoholConsumption', 'exerciseFrequency', 'dietaryHabits', 'allergicTo', 'habits',
 
   'insuranceCompany', 'insuranceSubCompany', 'insurancePolicy',
-  'insuranceIdNumber',
+  'insuranceIdNumber', 'insuranceGroupNumber', 'policyHolderName',
+  'insuranceRelationship', 'insurancePhone', 'secondaryInsuranceProvider',
+  'secondaryInsurancePolicy', 'billingMethod', 'paymentCreditCard',
+  'paymentDebitCard', 'paymentCash', 'paymentCheck', 'paymentOnline',
+  'communicationReminders', 'communicationLabResults',
+  'communicationPrescriptions', 'communicationNewsletter',
 
   'language', 'religion', 'occupation', 'ethnicGroup', 'race',
   'bloodGroup', 'discProfile'
@@ -44,8 +54,15 @@ function sanitize(data) {
   if (data.phone) data.phone = data.phone.trim();
   if (data.email) data.email = data.email.trim().toLowerCase();
   if (data.workEmail) data.workEmail = data.workEmail.trim().toLowerCase();
-  if (data.gender) data.gender = data.gender.toUpperCase();
-  if (data.maritalStatus) data.maritalStatus = data.maritalStatus.toUpperCase();
+  if (data.emergencyContactEmail) data.emergencyContactEmail = data.emergencyContactEmail.trim().toLowerCase();
+  if (data.gender) {
+    const gender = String(data.gender).trim().toUpperCase();
+    data.gender = ({ MA: 'MALE', FE: 'FEMALE', TR: 'TRANSGENDER', UN: 'UNKNOWN' })[gender] || gender;
+  }
+  if (data.maritalStatus) {
+    const maritalStatus = String(data.maritalStatus).trim().toUpperCase();
+    data.maritalStatus = ({ SI: 'SINGLE', MA: 'MARRIED', DI: 'DIVORCED', WI: 'WIDOWED' })[maritalStatus] || maritalStatus;
+  }
 
   // p-multiSelect sends arrays already; guard against a stray string anyway
   if (data.medicalConditions && !Array.isArray(data.medicalConditions)) {
@@ -53,6 +70,11 @@ function sanitize(data) {
   }
   if (data.dentalConditions && !Array.isArray(data.dentalConditions)) {
     data.dentalConditions = [data.dentalConditions];
+  }
+
+  // Empty numeric/date controls should clear these optional fields cleanly.
+  for (const field of ['dob', 'age', 'height', 'weight']) {
+    if (data[field] === '') data[field] = null;
   }
 
   return data;
@@ -94,10 +116,16 @@ exports.create = async (req, res) => {
       });
     }
 
-    const patient = await Patient.create({
-      ...data,
-      clinicId: req.clinicId // ✅ from token, never trust body
-    });
+    const fields = { ...data, clinicId: req.clinicId };
+    if (req.patientImport) {
+      fields.importDetails = req.patientImport.details;
+      if (typeof req.body.isActive === 'boolean') fields.isActive = req.body.isActive;
+      if (req.patientImport.preview) {
+        await new Patient(fields).validate();
+        return res.status(200).json({ success: true });
+      }
+    }
+    const patient = await Patient.create(fields);
 
     logger.info(`Patient created: ${patient._id} for clinic: ${req.clinicId}`);
 
@@ -108,7 +136,13 @@ exports.create = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.code === 11000 && err.keyPattern?.phone) {
+      return res.status(409).json({ success: false, message: 'Patient with this phone already exists in this clinic' });
+    }
     logger.error('Create Patient Error', { error: err.message, stack: err.stack });
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };
@@ -117,34 +151,77 @@ exports.create = async (req, res) => {
 
 exports.getAll = async (req, res) => {
   try {
-    const { page = 1, limit = 10, search } = req.query;
-
-    // ✅ Sanitize pagination
+    const { page = 1, limit = 10, status, includeConditions } = req.query;
     const pageNum = Math.max(parseInt(page) || 1, 1);
     const pageLimit = Math.min(Math.max(parseInt(limit) || 10, 1), 100);
+    const clinic = { clinicId: req.clinicId };
+    const query = { ...clinic };
+    if (status !== 'AL') query.isActive = status !== 'IN';
 
-    const query = {
-      clinicId: req.clinicId, // ✅ scoped to clinic
-      isActive: true
-    };
-
-    if (search) {
-      const term = search.trim();
-      query.$or = [
-        { firstName: { $regex: term, $options: 'i' } },
-        { lastName: { $regex: term, $options: 'i' } },
-        { phone: { $regex: term, $options: 'i' } },
-        { email: { $regex: term, $options: 'i' } },
-        { workEmail: { $regex: term, $options: 'i' } }
-      ];
+    const filters = [];
+    const values = (input) => (Array.isArray(input) ? input : [input])
+      .filter((value) => typeof value === 'string' && value.trim())
+      .map((value) => value.trim());
+    const regexSource = (value) => parseAutocompleteQuery({ search: value }).regex.source;
+    const exact = (value) => new RegExp(`^${regexSource(value)}$`, 'i');
+    const { term, regex } = parseAutocompleteQuery(req.query);
+    if (term) {
+      const fullName = { $concat: [
+        { $ifNull: ['$firstName', ''] }, ' ',
+        { $ifNull: ['$middleName', ''] }, ' ',
+        { $ifNull: ['$lastName', ''] }
+      ] };
+      filters.push({ $or: [
+        ...['firstName', 'lastName', 'phone', 'email', 'workEmail'].map((field) => ({ [field]: regex })),
+        { $expr: { $regexMatch: { input: fullName, regex: term.split(/\s+/).map(regexSource).join('\\s+'), options: 'i' } } }
+      ] });
     }
 
-    const [data, count] = await Promise.all([
+    const genders = values(req.query.gender).map((gender) => gender.toUpperCase());
+    if (genders.length) query.gender = { $in: genders.flatMap(gender =>
+      gender === 'OTHER' ? ['TRANSGENDER', 'UNKNOWN'] : [gender]) };
+
+    const conditionFields = ['medicalConditions', 'dentalConditions', 'chronicConditions', 'condition'];
+    const conditions = values(req.query.condition).map(value =>
+      new RegExp(`(?:^|[,;\n])\\s*${regexSource(value)}\\s*(?:$|[,;\n])`, 'i'));
+    if (conditions.length) filters.push({ $or: conditionFields.map(field => ({ [field]: { $in: conditions } })) });
+
+    const doctorIds = values(req.query.doctorId);
+    if (doctorIds.length) {
+      const doctorNames = values(req.query.doctorName).map(exact);
+      const ids = doctorIds.flatMap(id => mongoose.isValidObjectId(id) ? [id, new mongoose.Types.ObjectId(id)] : [id]);
+      filters.push({ $or: [
+        ...['doctorId', 'primaryDoctorId', 'doctor._id', 'primaryDoctor._id'].map(field => ({ [field]: { $in: ids } })),
+        ...['doctor', 'primaryDoctor', 'generalPractitioner', 'doctorName'].map(field => ({ [field]: { $in: [...doctorIds, ...doctorNames] } }))
+      ] });
+    }
+
+    const readAge = (value) => typeof value === 'string' && /^\d+$/.test(value) && Number(value) <= 150 ? Number(value) : null;
+    const minAge = readAge(req.query.minAge);
+    const maxAge = readAge(req.query.maxAge);
+    if (minAge !== null || maxAge !== null) {
+      const now = new Date();
+      const birthdayCutoff = (years) => {
+        const year = now.getUTCFullYear() - years;
+        const month = now.getUTCMonth();
+        const day = Math.min(now.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
+        return new Date(Date.UTC(year, month, day + 1));
+      };
+      filters.push({ $or: [
+        { age: { ...(minAge !== null && { $gte: minAge }), ...(maxAge !== null && { $lte: maxAge }) } },
+        { age: null, dob: { ...(maxAge !== null && { $gte: birthdayCutoff(maxAge + 1) }), ...(minAge !== null && { $lt: birthdayCutoff(minAge) }), $ne: null } },
+        { age: null, dob: null }
+      ] });
+    }
+    if (filters.length) query.$and = filters;
+
+    const [data, count, conditionValues] = await Promise.all([
       Patient.find(query)
         .sort({ createdAt: -1, _id: -1 })
         .skip((pageNum - 1) * pageLimit)
         .limit(pageLimit),
-      Patient.countDocuments(query)
+      Patient.countDocuments(query),
+      includeConditions === '1' ? Promise.all(conditionFields.map(field => Patient.distinct(field, clinic))) : null
     ]);
 
     return res.json({
@@ -153,7 +230,10 @@ exports.getAll = async (req, res) => {
       limit: pageLimit,
       totalPages: Math.ceil(count / pageLimit),
       count,
-      data
+      data,
+      ...(conditionValues && { conditions: [...new Set(conditionValues.flat()
+        .filter(value => typeof value === 'string')
+        .flatMap(value => value.split(/[,;\n]/).map(item => item.trim()).filter(Boolean)))].sort() })
     });
 
   } catch (err) {
@@ -306,6 +386,9 @@ exports.update = async (req, res) => {
 
   } catch (err) {
     logger.error('Update Patient Error', { error: err.message, stack: err.stack });
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };
@@ -341,6 +424,8 @@ exports.remove = async (req, res) => {
     if (!patient) {
       return res.status(404).json({ success: false, message: 'Patient not found' });
     }
+
+    await removeRecordAttachments({ clinicId: req.clinicId, recordType: 'patient', recordId: patient._id });
 
     logger.info(`Patient deleted: ${id} by user: ${req.user._id}`);
 

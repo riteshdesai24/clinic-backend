@@ -18,7 +18,9 @@ const RecordedTreatmentSchema = new mongoose.Schema(
       required: true
     },
     treatmentName: { type: String, trim: true, required: true },
-    treatmentPrice: { type: Number, min: 0 }
+    treatmentPrice: { type: Number, min: 0 },
+    discountAmount: { type: Number, min: 0 },
+    durationMinutes: { type: Number, min: 1, validate: Number.isSafeInteger }
   },
   { _id: false }
 );

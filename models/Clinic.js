@@ -2,9 +2,16 @@ const mongoose = require('mongoose');
 
 const ClinicSchema = new mongoose.Schema(
   {
+    ownerUserId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      unique: true,
+      index: true
+    },
+
     name: {
       type: String,
-      required: true,
       trim: true
     },
 
@@ -12,11 +19,14 @@ const ClinicSchema = new mongoose.Schema(
       type: String,
       trim: true
     },
+    pincode: { type: String, trim: true },
+    clinicLogo: { type: String, trim: true },
+    logoContentType: { type: String, select: false },
+    logoContent: { type: Buffer, select: false },
+    logoUpdatedAt: Date,
 
     email: {
       type: String,
-      required: true,
-      unique: true,
       lowercase: true,
       trim: true
     },
@@ -51,6 +61,11 @@ const ClinicSchema = new mongoose.Schema(
     }
   },
   { timestamps: true }
+);
+
+ClinicSchema.index(
+  { email: 1 },
+  { unique: true, partialFilterExpression: { email: { $type: 'string' } } }
 );
 
 module.exports = mongoose.model('Clinic', ClinicSchema);

@@ -1,3 +1,4 @@
+const { parseAutocompleteQuery } = require('../utils/autocomplete');
 const Insurance = require('../models/Insurance');
 const xlsx = require('xlsx');
 
@@ -86,7 +87,10 @@ const mapRowToInsurance = (row) => {
  */
 exports.create = async (req, res) => {
   try {
-    const insurance = await Insurance.create(mapRowToInsurance(req.body));
+    const insurance = await Insurance.create({
+      ...mapRowToInsurance(req.body),
+      clinicId: req.clinicId
+    });
 
     return res.status(201).json({
       success: true,
@@ -119,12 +123,15 @@ exports.list = async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const query = { clinicId: req.clinicId };
+    const { term, regex } = parseAutocompleteQuery(req.query);
+    if (term) query.$or = ['insuranceCompany', 'insurerName', 'companyName', 'company', 'policyNumber'].map(field => ({ [field]: regex }));
     const [insurances, count] = await Promise.all([
-      Insurance.find()
+      Insurance.find(query)
         .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
         .limit(limit),
-      Insurance.countDocuments()
+      Insurance.countDocuments(query)
     ]);
 
     return res.json({
@@ -152,7 +159,7 @@ exports.list = async (req, res) => {
  */
 exports.getById = async (req, res) => {
   try {
-    const insurance = await Insurance.findById(req.params.id);
+    const insurance = await Insurance.findOne({ _id: req.params.id, clinicId: req.clinicId });
 
     if (!insurance) {
       return res.status(404).json({
@@ -181,8 +188,8 @@ exports.getById = async (req, res) => {
  */
 exports.update = async (req, res) => {
   try {
-    const insurance = await Insurance.findByIdAndUpdate(
-      req.params.id,
+    const insurance = await Insurance.findOneAndUpdate(
+      { _id: req.params.id, clinicId: req.clinicId },
       mapRowToInsurance(req.body),
       { new: true, runValidators: true }
     );
@@ -215,7 +222,7 @@ exports.update = async (req, res) => {
  */
 exports.remove = async (req, res) => {
   try {
-    const insurance = await Insurance.findByIdAndDelete(req.params.id);
+    const insurance = await Insurance.findOneAndDelete({ _id: req.params.id, clinicId: req.clinicId });
 
     if (!insurance) {
       return res.status(404).json({
@@ -271,13 +278,14 @@ exports.importFile = async (req, res) => {
 
     for (let index = 0; index < rows.length; index += 1) {
       const rowNumber = index + 2;
-      const data = mapRowToInsurance(rows[index]);
+      const data = { ...mapRowToInsurance(rows[index]), clinicId: req.clinicId };
       if (Object.keys(data).length === 0) {
         results.skipped += 1;
         continue;
       }
 
       const query = {};
+      query.clinicId = req.clinicId;
       if (data.policyNumber) query.policyNumber = data.policyNumber;
       else if (data.insurancePolicy) query.insurancePolicy = data.insurancePolicy;
       else if (data.insuranceIdNumber) query.insuranceIdNumber = data.insuranceIdNumber;
@@ -286,7 +294,11 @@ exports.importFile = async (req, res) => {
         if (Object.keys(query).length > 0) {
           const existing = await Insurance.findOne(query);
           if (existing) {
-            await Insurance.findByIdAndUpdate(existing._id, data, { new: true, runValidators: true });
+          await Insurance.findOneAndUpdate(
+            { _id: existing._id, clinicId: req.clinicId },
+            data,
+            { new: true, runValidators: true }
+          );
             results.updated += 1;
             continue;
           }

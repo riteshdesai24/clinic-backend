@@ -41,7 +41,7 @@ const sendAppointmentCounts = async (req, res, requestedPeriod) => {
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });
       }
       const User = require('../models/User');
-      const doctor = await User.findOne({ _id: req.query.doctorId, clinicId: req.clinicId, role: 'DOCTOR' }).select('_id');
+      const doctor = await User.findOne({ _id: req.query.doctorId, clinicId: req.clinicId, role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } }).select('_id');
       if (!doctor) return res.status(404).json({ success: false, message: 'Doctor not found in this clinic' });
       query.doctorId = doctor._id;
     }

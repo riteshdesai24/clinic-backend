@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const Clinic = require('../models/Clinic');
 
 const addMonths = (date, months) => {
   const result = new Date(date);
@@ -30,7 +31,7 @@ module.exports = async (payment, paymentId, activatedAt = new Date()) => {
   }
 
   const user = await User.findOneAndUpdate(
-    { _id: payment.clinicId, role: 'ADMIN' },
+    { _id: payment.clinicId, role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] } },
     {
       $set: {
         plan: payment.plan,
@@ -42,5 +43,18 @@ module.exports = async (payment, paymentId, activatedAt = new Date()) => {
   );
 
   if (!user) throw new Error(`Clinic admin not found for payment ${payment.orderId}`);
+
+  // Keep membership in sync for accounts with an existing Clinic document.
+  await Clinic.updateOne(
+    { ownerUserId: user._id },
+    {
+      $set: {
+        plan: payment.plan,
+        planActivatedAt: payment.activatedAt,
+        planExpiresAt: payment.expiresAt
+      }
+    }
+  );
+
   return { payment, user };
 };

@@ -30,6 +30,11 @@ const AppointmentSchema = new mongoose.Schema(
       required: true,
       match: [/^\d{2}:\d{2}$/, 'Time must be in HH:MM format']
     },
+    treatmentCategoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'TreatmentCategory' },
+    durationMinutes: { type: Number, min: 1 },
+    reason: { type: String, trim: true },
+    type: { type: String, trim: true },
+    waitlist: { type: Boolean, default: false },
     status: {
       type: String,
       enum: ['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED'],

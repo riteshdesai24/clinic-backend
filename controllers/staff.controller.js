@@ -1,4 +1,10 @@
+const { decodeDropdownCode } = require('../utils/dropdownCodes');
+const { clinicAdminRoles } = require('../utils/clinicAdminRoles');
+const { profileRoleFor, withProfileRole } = require('../utils/publicProfileRole');
+const { readAccessMatrix } = require('../utils/accessMatrix');
+const readTeamMemberFields = require('../utils/teamMemberFields');
 const User = require('../models/User');
+const removeRecordAttachments = require('../utils/removeRecordAttachments');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const sendEmail = require('../utils/sendEmail');
@@ -9,7 +15,6 @@ const { parseAutocompleteQuery } = require('../utils/autocomplete');
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const ALLOWED_ROLES = ['STAFF', 'DOCTOR'];
-
 const generateStrongPassword = () => {
   const upper   = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
   const lower   = 'abcdefghijklmnopqrstuvwxyz';
@@ -126,12 +131,17 @@ const sendWelcomeNotifications = async ({ member, admin, rawPassword }) => {
 
 exports.createStaff = async (req, res) => {
   try {
-    const { staffname, email, phone, role, specialization } = req.body;
+    const access = readAccessMatrix(req);
+    if (access.status) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
 
-    if (!staffname || !email || !phone || !role) {
+    const { staffname, email, phone, role = 'STAFF', specialization } = req.body;
+
+    if (!staffname || !email || !phone) {
       return res.status(400).json({
         success: false,
-        message: 'staffname, email, phone and role are required'
+        message: 'staffname, email and phone are required'
       });
     }
 
@@ -163,7 +173,7 @@ exports.createStaff = async (req, res) => {
     const adminId = req.clinicId;
     const admin = await User.findOne({
       _id: adminId,
-      role: 'ADMIN'
+      role: { $in: clinicAdminRoles }
     }).select('clinicName email plan');
 
     if (!admin) {
@@ -182,6 +192,8 @@ exports.createStaff = async (req, res) => {
 
     // ✅ clinicId = admin's _id, stamped on every staff/doctor they create
     const newMember = await User.create({
+      ...readTeamMemberFields(req.body),
+      ...(access.value && { accessMatrix: access.value }),
       clinicId:  req.clinicId,
       staffname: staffname.trim(),
       email:     email.trim().toLowerCase(),
@@ -197,7 +209,7 @@ exports.createStaff = async (req, res) => {
 
     logger.info(`${role} created: ${newMember._id} for clinic: ${req.clinicId}`);
 
-    const { password: _pw, resetPasswordToken, resetPasswordExpire, ...safeData } = newMember.toObject();
+    const { password: _pw, resetPasswordToken, resetPasswordExpire, ...safeData } = withProfileRole(newMember);
 
     return res.status(201).json({
       success: true,
@@ -206,6 +218,12 @@ exports.createStaff = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.name === 'ValidationError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    if (err.code === 11000 && err.keyPattern?.email) {
+      return res.status(409).json({ success: false, message: 'Email already exists' });
+    }
     logger.error('Create Member Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -227,12 +245,8 @@ exports.listStaff = async (req, res) => {
         : { $in: ALLOWED_ROLES }
     };
 
-    if (search) {
-      query.$or = [
-        { staffname: { $regex: search.trim(), $options: 'i' } },
-        { email:     { $regex: search.trim(), $options: 'i' } }
-      ];
-    }
+    const { term, regex } = parseAutocompleteQuery({ search });
+    if (term) query.$or = ['staffname', 'email', 'phone', 'profileRole'].map(field => ({ [field]: regex }));
 
     if (cursor) {
       if (!mongoose.Types.ObjectId.isValid(cursor)) {
@@ -243,10 +257,15 @@ exports.listStaff = async (req, res) => {
         : { $lt: new mongoose.Types.ObjectId(cursor) };
     }
 
-    const members = await User.find(query)
-      .select('-password -resetPasswordToken -resetPasswordExpire')
-      .sort({ _id: sort === 'asc' ? 1 : -1 })
-      .limit(pageLimit + 1);
+    const page = cursor || req.query.page === undefined ? null : Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const [members, totalRecords] = await Promise.all([
+      User.find(query)
+        .select('-password -resetPasswordToken -resetPasswordExpire')
+        .sort({ _id: sort === 'asc' ? 1 : -1 })
+        .skip(page === null ? 0 : (page - 1) * pageLimit)
+        .limit(pageLimit + 1),
+      page === null ? null : User.countDocuments(query)
+    ]);
 
     const hasNextPage = members.length > pageLimit;
     if (hasNextPage) members.pop();
@@ -255,10 +274,11 @@ exports.listStaff = async (req, res) => {
 
     return res.json({
       success: true,
-      count: members.length,
+      count: totalRecords ?? members.length,
+      ...(page !== null && { page, limit: pageLimit, totalPages: Math.ceil(totalRecords / pageLimit) }),
       hasNextPage,
       nextCursor,
-      data: members
+      data: members.map(withProfileRole)
     });
 
   } catch (err) {
@@ -286,7 +306,7 @@ exports.autocomplete = async (req, res) => {
     if (ALLOWED_ROLES.includes(req.query.role)) query.role = req.query.role;
 
     const members = await User.find(query)
-      .select('staffname email phone role specialization')
+      .select('staffname email phone role profileRole specialization')
       .sort({ staffname: 1 })
       .limit(limit)
       .lean();
@@ -295,8 +315,8 @@ exports.autocomplete = async (req, res) => {
       id: member._id,
       value: member._id,
       label: member.staffname,
-      subtitle: [member.role, member.specialization || member.email].filter(Boolean).join(' · '),
-      role: member.role,
+      subtitle: [profileRoleFor(member), member.specialization || member.email].filter(Boolean).join(' · '),
+      profileRole: profileRoleFor(member),
       email: member.email,
       phone: member.phone
     }));
@@ -328,7 +348,7 @@ exports.getStaffById = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Member not found' });
     }
 
-    return res.json({ success: true, data: member });
+    return res.json({ success: true, data: withProfileRole(member) });
 
   } catch (err) {
     logger.error('Get Member Error', { error: err.message, stack: err.stack });
@@ -340,17 +360,42 @@ exports.getStaffById = async (req, res) => {
 
 exports.updateStaff = async (req, res) => {
   try {
+    const access = readAccessMatrix(req);
+    if (access.status) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
     const { id } = req.params;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ success: false, message: 'Invalid ID' });
     }
 
-    const {
-      password, role, clinicId, plan,
-      resetPasswordToken, resetPasswordExpire,
-      ...safeUpdates
-    } = req.body;
+    const safeUpdates = readTeamMemberFields(req.body);
+
+    if (access.value) safeUpdates.accessMatrix = access.value;
+    if (typeof safeUpdates.profileRole === 'string') {
+      safeUpdates.profileRole = decodeDropdownCode('profileRole', safeUpdates.profileRole.trim());
+    }
+
+    // The form uses ST for a general staff member; the API stores STAFF.
+    if (req.body.role !== undefined) {
+      const requestedRole = req.body.role === 'ST' ? 'STAFF' : req.body.role;
+      if (!ALLOWED_ROLES.includes(requestedRole)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid role. Allowed roles: ${ALLOWED_ROLES.join(', ')}`
+        });
+      }
+      safeUpdates.role = requestedRole;
+    }
+
+    // The form has separate name inputs; keep the legacy display name in sync.
+    if (req.body.firstName !== undefined || req.body.lastName !== undefined) {
+      const firstName = String(req.body.firstName ?? '').trim();
+      const lastName = String(req.body.lastName ?? '').trim();
+      safeUpdates.staffname = `${firstName} ${lastName}`.trim();
+    }
 
     if (safeUpdates.email) {
       safeUpdates.email = safeUpdates.email.trim().toLowerCase();
@@ -379,7 +424,7 @@ exports.updateStaff = async (req, res) => {
 
     logger.info(`Member updated: ${id} by admin: ${req.user._id}`);
 
-    return res.json({ success: true, message: 'Updated successfully', data: member });
+    return res.json({ success: true, message: 'Updated successfully', data: withProfileRole(member) });
 
   } catch (err) {
     logger.error('Update Member Error', { error: err.message, stack: err.stack });
@@ -406,6 +451,8 @@ exports.deleteStaff = async (req, res) => {
     if (!member) {
       return res.status(404).json({ success: false, message: 'Member not found' });
     }
+
+    await removeRecordAttachments({ clinicId: req.clinicId, recordType: 'staff', recordId: member._id });
 
     logger.info(`Member deleted: ${id} by admin: ${req.user._id}`);
 

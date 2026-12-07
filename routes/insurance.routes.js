@@ -1,6 +1,7 @@
-const r = require('express').Router();
 const multer = require('multer');
 const c = require('../controllers/insurance.controller');
+const { protect, allowRoles } = require('../middlewares/auth');
+const router = require('express').Router();
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -8,21 +9,23 @@ const upload = multer({
 });
 
 // Create insurance
-r.post('/', c.create);
+router.use(protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'));
+
+router.post('/', c.create);
 
 // Import insurances from CSV / XLSX
-r.post('/import', upload.single('file'), c.importFile);
+router.post('/import', upload.single('file'), c.importFile);
 
 // List insurances
-r.get('/', c.list);
+router.get('/', c.list);
 
 // Insurance detail
-r.get('/:id', c.getById);
+router.get('/:id', c.getById);
 
 // Update insurance
-r.put('/:id', c.update);
+router.put('/:id', c.update);
 
 // Delete insurance
-r.delete('/:id', c.remove);
+router.delete('/:id', c.remove);
 
-module.exports = r;
+module.exports = router;

@@ -42,7 +42,17 @@ exports.create = async (req, res) => {
  */
 exports.list = async (req, res) => {
   try {
-    const plans = await Plan.find().sort({ createdAt: -1, _id: -1 });
+    const query = Plan.find().sort({ createdAt: -1, _id: -1 });
+    if (req.query.page !== undefined || req.query.limit !== undefined) {
+      const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+      const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+      const [data, count] = await Promise.all([
+        query.skip((page - 1) * limit).limit(limit),
+        Plan.countDocuments()
+      ]);
+      return res.json({ success: true, page, limit, count, totalPages: Math.ceil(count / limit), data });
+    }
+    const plans = await query;
 
     return res.json({
       success: true,
