@@ -18,6 +18,7 @@ const AttendanceSchema = new mongoose.Schema(
       // Stored as YYYY-MM-DD string for easy day-level querying
       type: String,
       required: true,
+      match: /^\d{4}-\d{2}-\d{2}$/,
     },
 
     clockIn: {
@@ -34,6 +35,7 @@ const AttendanceSchema = new mongoose.Schema(
     durationMinutes: {
       type: Number,
       default: null,
+      min: 0,
     },
 
     status: {
@@ -45,6 +47,8 @@ const AttendanceSchema = new mongoose.Schema(
     note: {
       type: String,
       default: '',
+      trim: true,
+      maxlength: 500,
     },
   },
   { timestamps: true }

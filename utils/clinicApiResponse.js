@@ -9,7 +9,7 @@ const dataUrlFor = (user) => user?.logoContent && user?.logoContentType
 
 const safeUserData = (user, logoUrl) => {
   const {
-    password, resetPasswordToken, resetPasswordExpire, logoContent, logoContentType,
+    password, tokenVersion, resetPasswordToken, resetPasswordExpire, logoContent, logoContentType,
     username, suffix, shortName, nickname, publicDisplayName, telegram,
     ...safeUser
   } = withProfileRole(toObject(user));

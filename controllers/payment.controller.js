@@ -5,12 +5,15 @@ const Plan = require('../models/Plan');
 const activateMembership = require('../utils/activateMembership');
 const fs = require('fs');
 const PDFDocument = require('pdfkit');
+const logger = require('../utils/logger');
 const razorpay = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
 
 exports.createOrder = async (req, res) => {
   try {
-    const planName = String(req.body.plan || '').trim().toUpperCase();
-    if (!planName) return res.status(400).json({ success: false, message: 'Plan is required' });
+    if (typeof req.body.plan !== 'string' || !req.body.plan.trim()) {
+      return res.status(400).json({ success: false, message: 'Plan is required' });
+    }
+    const planName = req.body.plan.trim().toUpperCase();
     const plan = await Plan.findOne({ name: planName });
     if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
     if (!Number.isSafeInteger(plan.price) || plan.price <= 0) return res.status(400).json({ success: false, message: 'Selected plan cannot be purchased' });
@@ -35,7 +38,7 @@ exports.createOrder = async (req, res) => {
       plan: { name: plan.name, price: plan.price, durationMonths: plan.durationMonths }
     });
   } catch (error) {
-    console.error('Create payment order error:', error);
+    logger.error('Create payment order error', { error: error.message });
     const providerError = error.error || {};
     const status = Number.isInteger(error.statusCode) && error.statusCode >= 400 ? 502 : 500;
     return res.status(status).json({
@@ -50,7 +53,8 @@ exports.createOrder = async (req, res) => {
 exports.verifyPayment = async (req, res) => {
   try {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) return res.status(400).json({ success: false, message: 'Payment verification fields are required' });
+    if (![razorpay_order_id, razorpay_payment_id, razorpay_signature].every(v => typeof v === 'string' && v)
+        || !/^[a-f0-9]{64}$/i.test(razorpay_signature)) return res.status(400).json({ success: false, message: 'Payment verification fields are required' });
     const payment = await Payment.findOne({ orderId: razorpay_order_id, clinicId: req.clinicId });
     if (!payment) return res.status(404).json({ success: false, message: 'Payment order not found' });
     const expected = crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest('hex');
@@ -92,7 +96,7 @@ exports.verifyPayment = async (req, res) => {
         await payment.save();
       } catch (invoiceError) {
         // An invoice write failure must not undo a captured payment or membership.
-        console.error('Payment invoice generation error:', invoiceError);
+        logger.error('Payment invoice generation error', { error: invoiceError.message });
       }
     }
     return res.json({
@@ -102,7 +106,7 @@ exports.verifyPayment = async (req, res) => {
       membership: { plan: payment.plan, activatedAt: payment.activatedAt, expiresAt: payment.expiresAt }
     });
   } catch (error) {
-    console.error('Verify payment error:', error);
+    logger.error('Verify payment error', { error: error.message });
     return res.status(500).json({ success: false, message: 'Could not verify payment' });
   }
 };
@@ -118,7 +122,7 @@ exports.history = async (req, res) => {
     ]);
     return res.json({ success: true, page, limit, count, totalPages: Math.ceil(count / limit), data });
   } catch (error) {
-    console.error('Payment history error:', error);
+    logger.error('Payment history error', { error: error.message });
     return res.status(500).json({ success: false, message: 'Could not fetch payment history' });
   }
 };

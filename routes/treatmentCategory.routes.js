@@ -65,7 +65,7 @@ async function saveCategory(req, res, next) {
   try {
     const clinicId = req.clinicId;
     const data = id
-      ? await Category.findOneAndUpdate({ _id: id, clinicId }, fields, { new: true, runValidators: true })
+      ? await Category.findOneAndUpdate({ _id: id, clinicId }, fields, { returnDocument: 'after', runValidators: true })
       : await Category.create({ ...fields, clinicId, workbookDetails: req.categoryImportDetails });
     if (!data) return res.status(404).json({ success: false, message: 'Treatment category not found.' });
     return res.status(id ? 200 : 201).json({ success: true, data });

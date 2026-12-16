@@ -2,14 +2,14 @@ const router = require('express').Router();
 const controller = require('./super-admin.controller');
 const { protect } = require('./super-admin.middleware');
 const locationReadAuth = require('./location-read.middleware');
-const { authLimiter } = require('../middlewares/rateLimiter');
+const { superAdminLimiter } = require('../middlewares/rateLimiter');
 const excelUpload = require('./excel-upload.middleware');
 
-router.post('/register', authLimiter, controller.register);
-router.post('/login', authLimiter, controller.login);
+router.post('/register', superAdminLimiter, controller.register);
+router.post('/login', superAdminLimiter, controller.login);
 // Keep the frontend's existing /api/superadmin/auth/* URLs working as well.
-router.post('/auth/register', authLimiter, controller.register);
-router.post('/auth/login', authLimiter, controller.login);
+router.post('/auth/register', superAdminLimiter, controller.register);
+router.post('/auth/login', superAdminLimiter, controller.login);
 
 // Location master reads support both Super Admin and authenticated clinic users.
 router.get('/countries/autocomplete', locationReadAuth, controller.autocompleteCountries);

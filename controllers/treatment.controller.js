@@ -76,6 +76,21 @@ function applyRecordedTreatmentDetails(treatments, rows) {
   return null;
 }
 
+const validateMedicines = (medicines) => {
+  if (!Array.isArray(medicines)) return 'medicines must be an array';
+  for (const med of medicines) {
+    if (!med || typeof med !== 'object' || Array.isArray(med) || typeof med.name !== 'string' || !med.name.trim()) {
+      return 'Each medicine must be an object with a non-empty name';
+    }
+    for (const field of ['dosage', 'frequency', 'duration']) {
+      if (med[field] !== undefined && typeof med[field] !== 'string') {
+        return `Medicine ${field} must be a string`;
+      }
+    }
+  }
+  return null;
+};
+
 // ─── Create Treatment ─────────────────────────────────────────────────────────
 
 exports.create = async (req, res) => {
@@ -138,11 +153,12 @@ exports.create = async (req, res) => {
     const primaryTreatment = recordedTreatments[0];
 
     // ✅ Validate medicines array if provided
-    if (medicines && !Array.isArray(medicines)) {
-      return res.status(400).json({
-        success: false,
-        message: 'medicines must be an array'
-      });
+    if (medicines !== undefined) {
+      const medError = validateMedicines(medicines);
+      if (medError) return res.status(400).json({ success: false, message: medError });
+    }
+    if (notes !== undefined && typeof notes !== 'string') {
+      return res.status(400).json({ success: false, message: 'notes must be a string' });
     }
 
     // ✅ Validate followUpDate if provided
@@ -183,7 +199,7 @@ exports.create = async (req, res) => {
           status: { $ne: 'CANCELLED' }
         },
         { treatmentId: treatment._id, status: 'COMPLETED' },
-        { new: true }
+        { returnDocument: 'after' }
       );
     } catch (linkError) {
       await Treatment.deleteOne({ _id: treatment._id, clinicId: req.clinicId });
@@ -199,7 +215,7 @@ exports.create = async (req, res) => {
     const populated = await Treatment.findById(treatment._id)
       .populate('treatmentMasterId', 'name description duration price')
       .populate('treatments.treatmentMasterId', 'name description duration price')
-      .populate('patientId', 'name phone age gender')
+      .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
       .populate('doctorId', 'staffname specialization')
       .populate('appointmentId', 'date status notes');
 
@@ -212,6 +228,9 @@ exports.create = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     logger.error('Create Treatment Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -243,7 +262,9 @@ exports.getAll = async (req, res) => {
       query.patientId = patientId;
     }
 
-    if (doctorId) {
+    if (req.user.role === 'DOCTOR') {
+      query.doctorId = req.user._id;
+    } else if (doctorId) {
       if (!mongoose.Types.ObjectId.isValid(doctorId)) {
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });
       }
@@ -257,10 +278,11 @@ exports.getAll = async (req, res) => {
       query.appointmentId = appointmentId;
     }
 
-    if (search) {
+    const { term, regex } = parseAutocompleteQuery({ search });
+    if (term) {
       query.$or = [
-        { diagnosis: { $regex: search.trim(), $options: 'i' } },
-        { notes: { $regex: search.trim(), $options: 'i' } }
+        { diagnosis: regex },
+        { notes: regex }
       ];
     }
 
@@ -268,7 +290,7 @@ exports.getAll = async (req, res) => {
       Treatment.find(query)
         .populate('treatmentMasterId', 'name description duration price')
         .populate('treatments.treatmentMasterId', 'name description duration price')
-        .populate('patientId', 'name phone age gender')
+        .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
         .populate('doctorId', 'staffname specialization')
         .populate('appointmentId', 'date status notes')
         .sort({ createdAt: -1, _id: -1 })
@@ -297,13 +319,15 @@ exports.autocomplete = async (req, res) => {
     const { term, regex, limit } = parseAutocompleteQuery(req.query);
     if (!term) return res.json({ success: true, count: 0, data: [] });
 
-    const treatments = await Treatment.find({
+    const filter = {
       clinicId: req.clinicId,
+      ...(req.user.role === 'DOCTOR' && { doctorId: req.user._id }),
       $or: [
         { diagnosis: regex },
         { notes: regex }
       ]
-    })
+    };
+    const treatments = await Treatment.find(filter)
       .select('diagnosis notes patientId doctorId appointmentId')
       .populate('patientId', 'firstName middleName lastName phone')
       .populate('doctorId', 'staffname specialization')
@@ -380,10 +404,11 @@ exports.getByDoctor = async (req, res) => {
       query.appointmentId = appointmentId;
     }
 
-    if (search) {
+    const { term, regex } = parseAutocompleteQuery({ search });
+    if (term) {
       query.$or = [
-        { diagnosis: { $regex: search.trim(), $options: 'i' } },
-        { notes: { $regex: search.trim(), $options: 'i' } }
+        { diagnosis: regex },
+        { notes: regex }
       ];
     }
 
@@ -391,7 +416,7 @@ exports.getByDoctor = async (req, res) => {
       Treatment.find(query)
         .populate('treatmentMasterId', 'name description duration price')
         .populate('treatments.treatmentMasterId', 'name description duration price')
-        .populate('patientId', 'name phone age gender')
+        .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
         .populate('doctorId', 'staffname specialization')
         .populate('appointmentId', 'date status notes')
         .sort({ createdAt: -1, _id: -1 })
@@ -425,13 +450,16 @@ exports.getById = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
-    const treatment = await Treatment.findOne({
+    const query = {
       _id: id,
       clinicId: req.clinicId // ✅ clinic-scoped
-    })
+    };
+    if (req.user.role === 'DOCTOR') query.doctorId = req.user._id;
+
+    const treatment = await Treatment.findOne(query)
       .populate('treatmentMasterId', 'name description duration price')
       .populate('treatments.treatmentMasterId', 'name description duration price')
-      .populate('patientId', 'name phone age gender email address medicalHistory')
+      .populate('patientId', 'title firstName middleName lastName suffix phone age gender email address medicalHistory')
       .populate('doctorId', 'staffname specialization phone email')
       .populate('appointmentId', 'date status notes');
 
@@ -457,19 +485,8 @@ exports.update = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
-    // ✅ Prevent these fields from being changed
-    const {
-      clinicId,
-      appointmentId,
-      patientId,
-      doctorId,
-      treatmentMasterId,
-      treatmentMasterIds,
-      treatments,
-      treatmentName,
-      treatmentPrice,
-      ...safeUpdates
-    } = req.body;
+    const { treatmentMasterId, treatmentMasterIds, treatments, diagnosis, medicines, notes, followUpDate } = req.body;
+    const safeUpdates = {};
 
     if (treatments !== undefined) {
       return res.status(400).json({ success: false, message: 'Use treatmentMasterIds to update selected treatments' });
@@ -490,29 +507,48 @@ exports.update = async (req, res) => {
         : undefined;
     }
 
-    if (safeUpdates.medicines && !Array.isArray(safeUpdates.medicines)) {
-      return res.status(400).json({ success: false, message: 'medicines must be an array' });
+    if (medicines !== undefined) {
+      const medError = validateMedicines(medicines);
+      if (medError) return res.status(400).json({ success: false, message: medError });
+      safeUpdates.medicines = medicines;
     }
 
-    if (safeUpdates.followUpDate) {
-      const followUp = new Date(safeUpdates.followUpDate);
-      if (isNaN(followUp.getTime())) {
-        return res.status(400).json({ success: false, message: 'Invalid followUpDate format' });
+    if (followUpDate !== undefined) {
+      if (followUpDate === null || followUpDate === '') {
+        safeUpdates.followUpDate = null;
+      } else {
+        const followUp = new Date(followUpDate);
+        if (isNaN(followUp.getTime())) {
+          return res.status(400).json({ success: false, message: 'Invalid followUpDate format' });
+        }
+        safeUpdates.followUpDate = followUp;
       }
-      safeUpdates.followUpDate = followUp;
     }
 
-    if (safeUpdates.diagnosis) safeUpdates.diagnosis = safeUpdates.diagnosis.trim();
-    if (safeUpdates.notes) safeUpdates.notes = safeUpdates.notes.trim();
+    if (diagnosis !== undefined) {
+      if (typeof diagnosis !== 'string' || !diagnosis.trim()) {
+        return res.status(400).json({ success: false, message: 'diagnosis must be a non-empty string' });
+      }
+      safeUpdates.diagnosis = diagnosis.trim();
+    }
+    if (notes !== undefined) {
+      if (typeof notes !== 'string') {
+        return res.status(400).json({ success: false, message: 'notes must be a string' });
+      }
+      safeUpdates.notes = notes.trim();
+    }
+
+    const updateQuery = { _id: id, clinicId: req.clinicId };
+    if (req.user.role === 'DOCTOR') updateQuery.doctorId = req.user._id;
 
     const treatment = await Treatment.findOneAndUpdate(
-      { _id: id, clinicId: req.clinicId },
+      updateQuery,
       safeUpdates,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     )
       .populate('treatmentMasterId', 'name description duration price')
       .populate('treatments.treatmentMasterId', 'name description duration price')
-      .populate('patientId', 'name phone age gender')
+      .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
       .populate('doctorId', 'staffname specialization')
       .populate('appointmentId', 'date status notes');
 
@@ -529,6 +565,9 @@ exports.update = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     logger.error('Update Treatment Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -544,7 +583,9 @@ exports.remove = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
-    const treatment = await Treatment.findOne({ _id: id, clinicId: req.clinicId });
+    const deleteQuery = { _id: id, clinicId: req.clinicId };
+    if (req.user.role === 'DOCTOR') deleteQuery.doctorId = req.user._id;
+    const treatment = await Treatment.findOne(deleteQuery);
 
     if (!treatment) {
       return res.status(404).json({ success: false, message: 'Treatment not found' });
@@ -570,7 +611,7 @@ exports.remove = async (req, res) => {
     });
 
     // ✅ Unlink treatment from appointment and revert status
-    await Appointment.findByIdAndUpdate(treatment.appointmentId, {
+    await Appointment.findOneAndUpdate({ _id: treatment.appointmentId, clinicId: req.clinicId }, {
       treatmentId: null,
       status: 'CONFIRMED'
     });

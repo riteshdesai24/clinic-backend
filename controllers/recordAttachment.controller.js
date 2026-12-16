@@ -13,10 +13,12 @@ const removeUploadedFiles = async (files = []) => Promise.allSettled(
 
 const sendAttachment = (attachment, res, disposition) => {
   const safeName = attachment.originalName.replace(/["\\\r\n]/g, '_');
+  const isSvg = attachment.contentType === 'image/svg+xml';
   res.set('Content-Type', attachment.contentType);
   res.set('Content-Length', attachment.size);
-  res.set('Content-Disposition', `${disposition}; filename="${safeName}"`);
+  res.set('Content-Disposition', `${isSvg ? 'attachment' : disposition}; filename="${safeName}"`);
   res.set('X-Content-Type-Options', 'nosniff');
+  if (isSvg) res.set('Content-Security-Policy', "default-src 'none'; sandbox");
 
   if (!attachment.storageKey) return res.send(attachment.content);
   if (path.basename(attachment.storageKey) !== attachment.storageKey) {
@@ -74,6 +76,11 @@ module.exports = (RecordModel, recordType) => {
 
         const fileNames = Array.isArray(req.body?.fileName) ? req.body.fileName : [req.body?.fileName];
         const documentTypes = Array.isArray(req.body?.documentType) ? req.body.documentType : [req.body?.documentType];
+        if (fileNames.some((name) => name !== undefined && typeof name !== 'string') ||
+            documentTypes.some((type) => type !== undefined && typeof type !== 'string')) {
+          await removeUploadedFiles(req.files);
+          return res.status(400).json({ success: false, message: 'fileName and documentType must be strings' });
+        }
         if (fileNames[0] && req.files.length > 1 && fileNames.length === 1) {
           await removeUploadedFiles(req.files);
           return res.status(400).json({ success: false, message: 'Provide one fileName per uploaded file' });

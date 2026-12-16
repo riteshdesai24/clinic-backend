@@ -188,8 +188,9 @@ const UserSchema = new mongoose.Schema(
     },
 
     // 🔐 Forgot password (stored as SHA-256 hash)
-    resetPasswordToken: String,
-    resetPasswordExpire: Date
+    tokenVersion: { type: Number, default: 0, select: false },
+    resetPasswordToken: { type: String, select: false },
+    resetPasswordExpire: { type: Date, select: false }
   },
   { timestamps: true }
 );

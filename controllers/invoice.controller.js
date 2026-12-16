@@ -259,10 +259,13 @@ exports.viewPdf = async (req, res) => {
 exports.publicPdf = async (req, res) => {
   const { id } = req.params;
   if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ success: false, message: 'Invalid invoice ID' });
+  if (typeof req.query.token !== 'string' || !req.query.token) {
+    return res.status(401).json({ success: false, message: 'Invoice PDF link is invalid or expired' });
+  }
 
   let payload;
   try {
-    payload = jwt.verify(req.query.token, process.env.JWT_SECRET);
+    payload = jwt.verify(req.query.token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
   } catch (error) {
     return res.status(401).json({ success: false, message: 'Invoice PDF link is invalid or expired' });
   }
@@ -353,7 +356,7 @@ exports.send = async (req, res) => {
       results.patientWhatsApp = { success: true, recipient: whatsappNumber };
     } catch (error) {
       logger.error('Invoice WhatsApp delivery failed', { invoiceId: id, error: error.message });
-      results.patientWhatsApp = { success: false, error: error.message };
+      results.patientWhatsApp = { success: false, error: 'WhatsApp delivery failed' };
     }
 
     const failedCount = Object.values(results).filter(result => !result.success).length;
@@ -372,7 +375,15 @@ exports.send = async (req, res) => {
 exports.create = async (req, res) => {
   try {
     const { appointmentId, items = [], treatmentPrice, dueDate, notes } = req.body;
-    const discountValue = req.body.discountAmount ?? req.body.discount ?? 0;
+    const isNumericInput = (val) => typeof val === 'number' || (typeof val === 'string' && val.trim() !== '');
+    if (treatmentPrice !== undefined && (!isNumericInput(treatmentPrice) || !Number.isFinite(Number(treatmentPrice)) || Number(treatmentPrice) < 0)) {
+      return res.status(400).json({ success: false, message: 'treatmentPrice must be a non-negative number' });
+    }
+    const rawDiscount = req.body.discountAmount ?? req.body.discount;
+    if (rawDiscount !== undefined && (!isNumericInput(rawDiscount) || !Number.isFinite(Number(rawDiscount)))) {
+      return res.status(400).json({ success: false, message: 'discountAmount must be a valid number' });
+    }
+    const discountValue = rawDiscount ?? 0;
     if (req.body.discountAmount !== undefined && req.body.discount !== undefined
       && Number(req.body.discountAmount) !== Number(req.body.discount)) {
       return res.status(400).json({ success: false, message: 'Provide either discountAmount or discount, not conflicting values' });
@@ -381,7 +392,7 @@ exports.create = async (req, res) => {
       return res.status(400).json({ success: false, message: 'A valid appointmentId and at most 50 additional items are required' });
     }
     const appointment = await Appointment.findOne({ _id: appointmentId, clinicId: req.clinicId })
-      .populate('patientId', 'name phone email')
+      .populate('patientId', 'title firstName middleName lastName suffix phone email')
       .populate('doctorId', 'staffname');
     if (!appointment) return res.status(404).json({ success: false, message: 'Appointment not found in this clinic' });
     if (appointment.status === 'CANCELLED') return res.status(409).json({ success: false, message: 'Cannot invoice a cancelled appointment' });
@@ -520,6 +531,9 @@ exports.create = async (req, res) => {
     return res.status(201).json({ success: true, data: invoice });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ success: false, message: 'An invoice already exists for this appointment' });
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     logger.error('Create Invoice Error', { error: error.message, stack: error.stack });
     return res.status(500).json({ success: false, message: 'Could not create invoice' });
   }
@@ -548,7 +562,12 @@ exports.list = async (req, res) => {
       }
       query.appointmentId = req.query.appointmentId;
     }
-    if (req.query.status) query.status = String(req.query.status).toUpperCase();
+    if (req.query.status) {
+      if (typeof req.query.status !== 'string' || !['ISSUED', 'PARTIALLY_PAID', 'PAID', 'VOID'].includes(req.query.status.toUpperCase())) {
+        return res.status(400).json({ success: false, message: 'Invalid invoice status' });
+      }
+      query.status = req.query.status.toUpperCase();
+    }
     const filters = [];
     const remaining = { $subtract: ['$totalAmount', { $ifNull: ['$amountPaid', 0] }] };
     const paid = { $ifNull: ['$amountPaid', 0] };
@@ -596,7 +615,14 @@ exports.list = async (req, res) => {
 exports.addPayment = async (req, res) => {
   try {
     const { id } = req.params;
-    const amount = Number(req.body.amount);
+    const rawAmount = req.body.amount;
+    if (typeof rawAmount === 'boolean' || (typeof rawAmount !== 'number' && typeof rawAmount !== 'string') || String(rawAmount).trim() === '') {
+      return res.status(400).json({ success: false, message: 'A valid invoice ID and positive payment amount are required' });
+    }
+    if (req.body.reference !== undefined && req.body.reference !== null && typeof req.body.reference !== 'string') {
+      return res.status(400).json({ success: false, message: 'Payment reference must be a string' });
+    }
+    const amount = Number(rawAmount);
     const amountCents = toCents(amount);
     const method = decodeDropdownCode('paymentMethod', String(req.body.method || 'CASH').toUpperCase());
     if (!mongoose.Types.ObjectId.isValid(id) || !Number.isFinite(amount) || amountCents <= 0 || !paymentMethods.includes(method)) {

@@ -1,7 +1,9 @@
 const { clinicAdminRoles } = require('../utils/clinicAdminRoles');
 const { readAccessMatrix } = require('../utils/accessMatrix');
 const mongoose = require('mongoose');
+const fs = require('fs');
 const bcrypt = require('bcryptjs');
+const mongoSanitize = require('express-mongo-sanitize');
 const User = require('../models/User');
 const Clinic = require('../models/Clinic');
 const validatePassword = require('../utils/validatePassword');
@@ -11,6 +13,11 @@ const { isValidAssetUrl, readUserProfileFields } = require('../utils/userProfile
 const generateToken = require('../utils/generateToken');
 
 const { normalizeAdminPhone, adminPhoneFilter } = require('../utils/adminPhone');
+
+const discardAdminUploads = async (files) => {
+  const uploaded = [...(files?.profilePic || []), ...(files?.clinicLogo || [])];
+  await Promise.allSettled(uploaded.map((file) => file?.path && fs.promises.unlink(file.path)));
+};
 
 const getOwnedAdmin = (user, id) => {
   if (!mongoose.isValidObjectId(id) || String(user._id) !== String(id)) return null;
@@ -26,7 +33,7 @@ exports.register = async (req, res) => {
     const phone = normalizeAdminPhone(req.body.phone);
     const { email: rawEmail, password, confirmPassword } = req.body;
 
-    if (!firstName || !lastName || !phone || !clinicName || !password || !confirmPassword) {
+    if (!firstName || !lastName || !phone || !clinicName || typeof password !== 'string' || !password || typeof confirmPassword !== 'string' || !confirmPassword) {
       return res.status(400).json({ success: false, message: 'firstName, lastName, 10-digit phone, clinicName, password and confirmPassword are required' });
     }
     const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
@@ -91,6 +98,7 @@ exports.getProfile = async (req, res) => {
 
 exports.getById = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid admin ID' });
     const admin = await getOwnedAdmin(req.user, req.params.id);
     if (!admin) return res.status(404).json({ success: false, message: 'Admin not found' });
     return res.json({ success: true, data: safeAdmin(admin, await getClinic(admin)) });
@@ -101,17 +109,32 @@ exports.getById = async (req, res) => {
 
 exports.update = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      await discardAdminUploads(req.files);
+      return res.status(400).json({ success: false, message: 'Invalid admin ID' });
+    }
+    if (req.body && mongoSanitize.has(req.body)) {
+      await discardAdminUploads(req.files);
+      return res.status(400).json({ success: false, message: 'Invalid request keys' });
+    }
     const admin = await getOwnedAdmin(req.user, req.params.id);
-    if (!admin) return res.status(404).json({ success: false, message: 'Admin not found' });
+    if (!admin) {
+      await discardAdminUploads(req.files);
+      return res.status(404).json({ success: false, message: 'Admin not found' });
+    }
     const clinic = await getClinic(admin);
 
     const access = readAccessMatrix(req);
-    if (access.status) return res.status(access.status).json({ success: false, message: access.message });
+    if (access.status) {
+      await discardAdminUploads(req.files);
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
 
     let profileUpdates;
     try {
       profileUpdates = readUserProfileFields(req.body);
     } catch (error) {
+      await discardAdminUploads(req.files);
       return res.status(400).json({ success: false, message: error.message });
     }
     if (access.value) profileUpdates.accessMatrix = access.value;
@@ -119,21 +142,30 @@ exports.update = async (req, res) => {
     const clinicFields = ['clinicName', 'clinicLogo', 'address', 'pincode'];
     const hasUploadedAssets = Boolean(req.files?.profilePic?.length || req.files?.clinicLogo?.length);
     if (![...adminFields, ...clinicFields].some((field) => Object.hasOwn(req.body, field)) && !hasUploadedAssets && !Object.keys(profileUpdates).length) {
+      await discardAdminUploads(req.files);
       return res.status(400).json({ success: false, message: 'No editable admin profile fields provided' });
     }
     admin.set(profileUpdates);
     if (Object.hasOwn(req.body, 'phone')) {
       const phone = normalizeAdminPhone(req.body.phone);
-      if (!phone) return res.status(400).json({ success: false, message: 'phone must contain 10 digits' });
-      if (await User.exists({ _id: { $ne: admin._id }, ...adminPhoneFilter(phone) })) return res.status(409).json({ success: false, message: 'Phone number already registered' });
+      if (!phone) {
+        await discardAdminUploads(req.files);
+        return res.status(400).json({ success: false, message: 'phone must contain 10 digits' });
+      }
+      if (await User.exists({ _id: { $ne: admin._id }, ...adminPhoneFilter(phone) })) {
+        await discardAdminUploads(req.files);
+        return res.status(409).json({ success: false, message: 'Phone number already registered' });
+      }
       admin.phone = phone;
     }
     if (Object.hasOwn(req.body, 'email')) {
       const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        await discardAdminUploads(req.files);
         return res.status(400).json({ success: false, message: 'Invalid email format' });
       }
       if (await User.exists({ email, _id: { $ne: admin._id } })) {
+        await discardAdminUploads(req.files);
         return res.status(409).json({ success: false, message: 'Email already exists' });
       }
       admin.email = email;
@@ -145,7 +177,10 @@ exports.update = async (req, res) => {
       const value = uploadedFile
         ? `${baseUrl}/uploads/admin/${uploadedFile.filename}`
         : req.body[field];
-      if (value !== null && value !== '' && !isValidAssetUrl(value)) return res.status(400).json({ success: false, message: `${field} must be a valid HTTP or HTTPS URL` });
+      if (value !== null && value !== '' && !isValidAssetUrl(value)) {
+        await discardAdminUploads(req.files);
+        return res.status(400).json({ success: false, message: `${field} must be a valid HTTP or HTTPS URL` });
+      }
       if (field === 'profilePic') admin.profilePic = value || undefined;
       else admin.clinicLogo = value || undefined;
     }
@@ -154,21 +189,31 @@ exports.update = async (req, res) => {
       if (typeof documents === 'string') {
         try { documents = JSON.parse(documents); } catch { documents = null; }
       }
-      if (!Array.isArray(documents) || documents.some((doc) => !doc || typeof doc.name !== 'string' || typeof doc.url !== 'string' || !isValidAssetUrl(doc.url))) {
+      if (!Array.isArray(documents) || documents.some((doc) => !doc || typeof doc.name !== 'string' || !doc.name.trim() || typeof doc.url !== 'string' || !isValidAssetUrl(doc.url) || (doc.docId !== undefined && typeof doc.docId !== 'string'))) {
+        await discardAdminUploads(req.files);
         return res.status(400).json({ success: false, message: 'documents must be an array of {docId, name, url} with valid URLs' });
       }
-      admin.documents = documents.map((doc) => ({ docId: doc.docId || undefined, name: doc.name.trim(), url: doc.url }));
+      admin.documents = documents.map((doc) => ({ docId: doc.docId?.trim() || undefined, name: doc.name.trim(), url: doc.url }));
     }
     if (Object.hasOwn(req.body, 'clinicName')) {
-      if (typeof req.body.clinicName !== 'string' || !req.body.clinicName.trim()) return res.status(400).json({ success: false, message: 'clinicName cannot be empty' });
+      if (typeof req.body.clinicName !== 'string' || !req.body.clinicName.trim()) {
+        await discardAdminUploads(req.files);
+        return res.status(400).json({ success: false, message: 'clinicName cannot be empty' });
+      }
       admin.clinicName = req.body.clinicName.trim();
     }
     if (Object.hasOwn(req.body, 'address')) {
-      if (typeof req.body.address !== 'string') return res.status(400).json({ success: false, message: 'address must be a string' });
+      if (typeof req.body.address !== 'string') {
+        await discardAdminUploads(req.files);
+        return res.status(400).json({ success: false, message: 'address must be a string' });
+      }
       admin.address = req.body.address.trim();
     }
     if (Object.hasOwn(req.body, 'pincode')) {
-      if (typeof req.body.pincode !== 'string') return res.status(400).json({ success: false, message: 'pincode must be a string' });
+      if (typeof req.body.pincode !== 'string') {
+        await discardAdminUploads(req.files);
+        return res.status(400).json({ success: false, message: 'pincode must be a string' });
+      }
       admin.pincode = req.body.pincode.trim();
     }
     if ('firstName' in profileUpdates || 'lastName' in profileUpdates) {
@@ -177,9 +222,13 @@ exports.update = async (req, res) => {
     await admin.save();
     return res.json({ success: true, message: 'Admin profile updated successfully.', data: safeAdmin(admin, clinic) });
   } catch (error) {
+    await discardAdminUploads(req.files);
     if (error.code === 11000) {
       const message = error.keyPattern?.email ? 'Email already exists' : 'Phone number already registered';
       return res.status(409).json({ success: false, message });
+    }
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+      return res.status(400).json({ success: false, message: error.message });
     }
     logger.error('Admin Profile Update Error', { error: error.message, stack: error.stack });
     return res.status(500).json({ success: false, message: 'Unable to update admin profile' });
@@ -188,11 +237,13 @@ exports.update = async (req, res) => {
 
 exports.remove = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid admin ID' });
     const admin = await getOwnedAdmin(req.user, req.params.id);
     if (!admin) return res.status(404).json({ success: false, message: 'Admin not found' });
     admin.isActive = false;
     admin.isDeleted = true;
     admin.deletedAt = new Date();
+    admin.tokenVersion = (admin.tokenVersion || 0) + 1;
     await admin.save();
     const clinic = await getClinic(admin);
     if (clinic) { clinic.isActive = false; await clinic.save(); }

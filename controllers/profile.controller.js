@@ -227,6 +227,9 @@ exports.updateCurrent = async (req, res) => {
     if (err.code === 11000 && err.keyPattern?.phone) {
       return res.status(409).json({ success: false, message: 'Phone number already registered' });
     }
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     logger.error('Update Profile Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -235,6 +238,7 @@ exports.updateCurrent = async (req, res) => {
 exports.deactivateCurrent = async (req, res) => {
   try {
     req.user.isActive = false;
+    req.user.tokenVersion = (req.user.tokenVersion || 0) + 1;
     await req.user.save();
 
     return res.json({

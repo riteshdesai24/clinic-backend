@@ -6,8 +6,8 @@ exports.protect = async (req, res, next) => {
     const token = req.headers.authorization?.startsWith('Bearer ')
       ? req.headers.authorization.slice(7) : null;
     if (!token) return res.status(401).json({ success: false, message: 'Not authorized' });
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    if (decoded.role !== 'SUPER_ADMIN' || !decoded.userId) {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (decoded.role !== 'SUPER_ADMIN' || !decoded.userId || decoded.purpose) {
       return res.status(403).json({ success: false, message: 'Super admin access required' });
     }
     const admin = await SuperAdmin.findById(decoded.userId);

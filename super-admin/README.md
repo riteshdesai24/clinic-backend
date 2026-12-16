@@ -2,7 +2,7 @@
 
 The super admin API is mounted at `/api/super-admin`.
 
-The first super admin can register without a key. After that, registration is closed unless a strong `SUPER_ADMIN_REGISTRATION_KEY` is configured; additional registrations then require that value in the `x-registration-key` header. Super admin login returns a bearer token; send it as `Authorization: Bearer <token>` to all management endpoints.
+Every registration requires a configured SUPER_ADMIN_REGISTRATION_KEY (32+ characters) in x-registration-key. Remove the configuration to close registration. Super admin login returns a bearer token; send it as `Authorization: Bearer <token>` to all management endpoints.
 
 ## Authentication
 

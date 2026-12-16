@@ -4,33 +4,35 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "dev": "nodemon index.js",
+    "dev": "node --watch index.js",
     "migrate:appointments:legacy-index": "node scripts/dropLegacyAppointmentIndex.js",
     "migrate:unified-admin:indexes": "node scripts/migrateUnifiedAdminIndexes.js",
-    "migrate:attachments:disk": "node scripts/migrateAttachmentsToDisk.js"
+    "migrate:attachments:disk": "node scripts/migrateAttachmentsToDisk.js",
+    "test": "node --test"
   },
   "dependencies": {
-    "bcrypt": "^5.1.0",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
-    "crypto": "^1.0.1",
     "dotenv": "^16.6.1",
     "express": "^4.22.2",
     "express-mongo-sanitize": "^2.2.0",
     "express-rate-limit": "^8.5.2",
     "helmet": "^8.2.0",
     "jsonwebtoken": "^9.0.3",
-    "mongoose": "^8.24.0",
+    "mongoose": "^9.13.6",
     "multer": "^2.2.0",
-    "nodemailer": "^8.0.9",
+    "nodemailer": "^10.6.7",
     "pdfkit": "^0.15.0",
     "razorpay": "^2.9.2",
     "twilio": "^6.0.2",
     "winston": "^3.19.0",
-    "xlsx": "^0.18.5",
+    "xlsx": "npm:@e965/xlsx@0.20.3",
     "xss-clean": "^0.1.4"
   },
   "devDependencies": {
-    "nodemon": "^3.1.14"
+    "mongodb-memory-server-core": "^12.0.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

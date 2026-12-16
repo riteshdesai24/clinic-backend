@@ -72,7 +72,7 @@ exports.create = async (req, res) => {
       const result = await TreatmentType.findOneAndUpdate(identity, {
         $setOnInsert: { ...fields, createdAt: now, updatedAt: now }
       }, {
-        upsert: true, new: true, runValidators: true, includeResultMetadata: true,
+        upsert: true, returnDocument: 'after', runValidators: true, includeResultMetadata: true,
         collation: { locale: 'en', strength: 2 }, timestamps: false
       });
       if (result.lastErrorObject.updatedExisting) {
@@ -92,6 +92,12 @@ exports.create = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Treatment Master already exists' });
+    }
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     logger.error('Create Treatment Master Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -208,11 +214,14 @@ exports.update = async (req, res) => {
 
     const { data: safeUpdates, error } = await readTreatment(req.body, req.clinicId);
     if (error) return res.status(400).json({ success: false, message: error });
+    if (!Object.keys(safeUpdates).length) {
+      return res.status(400).json({ success: false, message: 'No updatable treatment fields provided' });
+    }
 
     const treatmentMaster = await TreatmentType.findOneAndUpdate(
       { _id: id, clinicId: req.clinicId },
       safeUpdates,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!treatmentMaster) {
@@ -228,6 +237,12 @@ exports.update = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Treatment Master already exists' });
+    }
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     logger.error('Update Treatment Master Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }

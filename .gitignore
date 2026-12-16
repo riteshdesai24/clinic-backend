@@ -3,3 +3,9 @@ node_modules
 uploads/admin/
 uploads/profiles/
 uploads/documents/
+
+logs/
+invoices/
+.DS_Store
+.env.*
+!.env.example

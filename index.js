@@ -1,4 +1,4 @@
-require('dotenv').config();
+if (require.main === module) require('dotenv').config();
 const express = require('express');
 const path = require('path');
 const mongoose = require('mongoose');
@@ -29,42 +29,45 @@ if (process.env.JWT_SECRET.length < 32) {
 }
 
 const app = express();
+if (process.env.TRUSTED_PROXIES) {
+  app.set('trust proxy', process.env.TRUSTED_PROXIES.split(',').map(ip => ip.trim()));
+}
 
 // ✅ Security middleware
 app.use(helmet());
-app.use(mongoSanitize()); // prevents NoSQL injection
-app.use(xss());           // prevents XSS
+app.use('/api', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 
-// ✅ CORS — kept your existing origins + dynamic production origin
 app.use(cors({
   origin: [
-    'https://clinic-frontend-6swn.onrender.com',
-    'https://technosolutions.ind.in',
-    'https://www.technosolutions.ind.in',
-    'http://localhost:4200',
-    'https://your-frontend.netlify.app',
-    process.env.FRONTEND_URL
+    new URL(process.env.FRONTEND_URL).origin,
+    ...(process.env.CORS_ORIGINS || '').split(',').map(v => v.trim()).filter(Boolean),
+    ...(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:4200'])
   ],
   credentials: true
 }));
-app.options('*', cors());
 
-// ✅ Body parser — kept your rawBody for webhook signature verification
-app.use(express.json({
-  limit: '7mb',
+// Verify signed events against their original bytes, before any body transforms.
+app.use('/api/webhooks', express.json({
+  limit: '256kb',
   verify: (req, res, buf) => { req.rawBody = buf; }
-}));
+}), require('./routes/webhook.routes'));
+app.use(express.json({ limit: '7mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10kb' }));
+app.use((req, res, next) => {
+  if (Array.isArray(req.body)) {
+    return res.status(400).json({ success: false, message: 'Request body must be a JSON object' });
+  }
+  if ([req.body, req.query, req.params].some(value => value && mongoSanitize.has(value))) {
+    return res.status(400).json({ success: false, message: 'Invalid request keys' });
+  }
+  next();
+});
+app.use(xss());
 app.use('/uploads/admin', express.static(path.resolve(process.env.ADMIN_UPLOAD_DIR || path.join(__dirname, 'uploads', 'admin')), { dotfiles: 'deny', index: false }));
 app.use('/uploads/profiles', express.static(path.resolve(process.env.PROFILE_UPLOAD_DIR || path.join(__dirname, 'uploads', 'profiles')), { dotfiles: 'deny', index: false }));
-
-// ✅ MongoDB connection
-mongoose.connect(process.env.MONGO_URI)
-  .then(() => logger.info('MongoDB connected'))
-  .catch((err) => {
-    logger.error('MongoDB connection error', { error: err.message });
-    process.exit(1);
-  });
 
 // ✅ Health check
 app.get('/api', (req, res) => {
@@ -90,7 +93,7 @@ app.use('/api/conditions',     require('./routes/condition.routes'));
 app.use('/api/plans',          require('./routes/plan.routes'));
 app.use('/api/insurances',     require('./routes/insurance.routes'));
 app.use('/api/payments',     require('./routes/payment.routes'));
-app.use('/api/webhooks',     require('./routes/webhook.routes'));
+
 app.use('/api/super-admin',  require('./super-admin/super-admin.routes'));
 app.use('/api/superadmin',   require('./super-admin/super-admin.routes'));
 
@@ -99,14 +102,20 @@ app.use((req, res) => {
   res.status(404).json({ success: false, message: 'Route not found' });
 });
 
-// ✅ Global error handler
-app.use((err, req, res, next) => {
-  logger.error('Unhandled Error', { error: err.message, stack: err.stack });
-  res.status(err.status || 500).json({
-    success: false,
-    message: err.message || 'Internal server error'
-  });
-});
+app.use(require('./middlewares/error.middleware'));
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, '0.0.0.0', () => logger.info(`Server running on port ${PORT}`));
+module.exports = app;
+
+if (require.main === module) {
+  const port = process.env.PORT || 3000;
+  mongoose.connect(process.env.MONGO_URI).then(async () => {
+    await mongoose.model('Appointment').init();
+    const server = app.listen(port, '0.0.0.0', () => logger.info('Server listening', { port }));
+    const shutdown = () => server.close(() => mongoose.disconnect());
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
+  }).catch(() => {
+    logger.error('Database startup failed');
+    process.exit(1);
+  });
+}

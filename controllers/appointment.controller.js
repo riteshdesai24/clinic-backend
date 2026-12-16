@@ -52,7 +52,7 @@ const twilioClient = twilio(
 );
 
 async function sendWhatsApp(to, body) {
-  if (!to) return;
+  if (!to || !process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN || !process.env.TWILIO_WHATSAPP_FROM) return;
   try {
     // 'to' must be in E.164 format, e.g. "+919876543210"
     await twilioClient.messages.create({
@@ -60,10 +60,10 @@ async function sendWhatsApp(to, body) {
       to: `whatsapp:${to}`,
       body
     });
-    logger.info(`WhatsApp sent to ${to}`);
+    logger.info('WhatsApp sent');
   } catch (err) {
     // Don't fail the request if WhatsApp fails
-    logger.error(`WhatsApp send failed to ${to}`, { error: err.message });
+    logger.error('WhatsApp send failed', { code: err.code });
   }
 }
 
@@ -98,8 +98,14 @@ exports.create = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid date format' });
 
     // ✅ Validate time format HH:MM
-    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))
+    if (typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))
       return res.status(400).json({ success: false, message: 'Time must be a valid 24-hour time in HH:MM format' });
+    if (notes !== undefined && typeof notes !== 'string')
+      return res.status(400).json({ success: false, message: 'notes must be a string' });
+    if (reason !== undefined && typeof reason !== 'string')
+      return res.status(400).json({ success: false, message: 'reason must be a string' });
+    if (type !== undefined && typeof type !== 'string')
+      return res.status(400).json({ success: false, message: 'type must be a string' });
 
     const requestedStatus = String(status || 'PENDING').trim().toUpperCase();
     const isWaitlist = requestedStatus === 'WL';
@@ -169,7 +175,7 @@ exports.create = async (req, res) => {
 
     const populated = await Appointment.findById(appointment._id)
       .populate('doctorId', 'staffname specialization phone')
-      .populate('patientId', 'name phone');
+      .populate('patientId', 'title firstName middleName lastName suffix phone');
 
     logger.info(`Appointment created: ${appointment._id} for clinic: ${req.clinicId}`);
 
@@ -177,7 +183,7 @@ exports.create = async (req, res) => {
     const dateStr = appointmentDate.toDateString();
     const patientMsg =
       `Hello ${populated.patientId.name}, your appointment with Dr. ${populated.doctorId.staffname}` +
-      ` is confirmed on ${dateStr} at ${time}. Please arrive 10 minutes early.`;
+      ` is ${isWaitlist ? 'waitlisted' : appointmentStatus.toLowerCase()} on ${dateStr} at ${time}. Please arrive 10 minutes early.`;
 
     const doctorMsg =
       `Hello Dr. ${populated.doctorId.staffname}, you have a new appointment with patient` +
@@ -195,6 +201,8 @@ exports.create = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.code === 11000) return res.status(409).json({ success: false, message: 'Doctor already booked for this slot' });
+    if (err.name === 'ValidationError') return res.status(400).json({ success: false, message: 'Invalid appointment fields' });
     logger.error('Create Appointment Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -255,12 +263,17 @@ exports.getAll = async (req, res) => {
       to = periodEnd(period, from);
       query.date = { $gte: from, $lte: to };
     } else if (date) {
+      if (typeof date !== 'string') {
+        return res.status(400).json({ success: false, message: 'Invalid date format' });
+      }
       const parsedDate = new Date(date);
       if (isNaN(parsedDate.getTime()))
         return res.status(400).json({ success: false, message: 'Invalid date format' });
+      const dayStart = new Date(Date.UTC(parsedDate.getUTCFullYear(), parsedDate.getUTCMonth(), parsedDate.getUTCDate()));
+      const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000 - 1);
       query.date = {
-        $gte: new Date(date + 'T00:00:00.000Z'),
-        $lte: new Date(date + 'T23:59:59.999Z')
+        $gte: dayStart,
+        $lte: dayEnd
       };
     }
 
@@ -333,12 +346,15 @@ exports.getById = async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(id))
       return res.status(400).json({ success: false, message: 'Invalid appointment ID' });
 
-    const appointment = await Appointment.findOne({
+    const query = {
       _id: id,
       clinicId: req.clinicId
-    })
+    };
+    if (req.user.role === 'DOCTOR') query.doctorId = req.user._id;
+
+    const appointment = await Appointment.findOne(query)
       .populate('doctorId', 'staffname specialization phone email')
-      .populate('patientId', 'name phone age gender email address medicalHistory')
+      .populate('patientId', 'title firstName middleName lastName suffix phone age gender email address medicalHistory')
       .populate({
         path: 'treatmentId',
         populate: { path: 'doctorId', select: 'staffname specialization' }
@@ -365,19 +381,48 @@ exports.update = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid appointment ID' });
 
     // ✅ Strip fields that must never be changed via this endpoint
-    const { clinicId, treatmentId, cancelledAt, cancelledBy, ...safeUpdates } = req.body;
+    const allowed = ['doctorId', 'patientId', 'date', 'time', 'notes', 'status', 'durationMinutes',
+      'reason', 'type', 'waitlist', 'treatmentCategoryId'];
+    const safeUpdates = Object.fromEntries(allowed.filter(key => Object.hasOwn(req.body, key))
+      .map(key => [key, req.body[key]]));
 
-    const existingAppointment = await Appointment.findOne({ _id: id, clinicId: req.clinicId });
+    const existingQuery = { _id: id, clinicId: req.clinicId };
+    if (req.user.role === 'DOCTOR') existingQuery.doctorId = req.user._id;
+    const existingAppointment = await Appointment.findOne(existingQuery);
     if (!existingAppointment) {
       return res.status(404).json({ success: false, message: 'Appointment not found' });
     }
 
+    if (req.user.role === 'DOCTOR' && safeUpdates.doctorId !== undefined && String(safeUpdates.doctorId) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, message: 'Doctors cannot reassign appointments to another doctor' });
+    }
+
+    for (const textField of ['notes', 'reason', 'type']) {
+      if (Object.hasOwn(safeUpdates, textField) && safeUpdates[textField] !== undefined && typeof safeUpdates[textField] !== 'string') {
+        return res.status(400).json({ success: false, message: `${textField} must be a string` });
+      }
+      if (typeof safeUpdates[textField] === 'string') safeUpdates[textField] = safeUpdates[textField].trim();
+    }
+
+    if (safeUpdates.treatmentCategoryId === '') safeUpdates.treatmentCategoryId = null;
     if (safeUpdates.treatmentCategoryId != null) {
       const category = await findTreatmentCategory(safeUpdates.treatmentCategoryId, req.clinicId);
       if (!category) return res.status(400).json({ success: false, message: 'Select a treatment category from this clinic.' });
       if (String(existingAppointment.treatmentCategoryId) !== String(category._id) &&
           safeUpdates.durationMinutes === undefined && category.setAppointmentDuration) {
         safeUpdates.durationMinutes = category.durationMinutes;
+      }
+    }
+
+    if (Object.hasOwn(safeUpdates, 'durationMinutes')) {
+      if (safeUpdates.durationMinutes === '' || safeUpdates.durationMinutes === null) {
+        safeUpdates.durationMinutes = null;
+      } else {
+        const parsedDuration = Number(safeUpdates.durationMinutes);
+        if (!Number.isInteger(parsedDuration) || parsedDuration < 1) {
+          return res.status(400).json({ success: false, message: 'durationMinutes must be a positive integer' });
+        }
+        safeUpdates.durationMinutes = parsedDuration;
       }
     }
 
@@ -436,14 +481,14 @@ exports.update = async (req, res) => {
       safeUpdates.date = parsedDate;
     }
 
-    if (safeUpdates.time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(safeUpdates.time))
+    if (safeUpdates.time !== undefined && (typeof safeUpdates.time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(safeUpdates.time)))
       return res.status(400).json({ success: false, message: 'Time must be a valid 24-hour time in HH:MM format' });
 
     if (safeUpdates.doctorId && !mongoose.Types.ObjectId.isValid(safeUpdates.doctorId))
       return res.status(400).json({ success: false, message: 'Invalid doctorId' });
 
     // ✅ If date or time is being changed, re-check for conflicts
-    if (safeUpdates.date || safeUpdates.time) {
+    if (safeUpdates.date || safeUpdates.time || safeUpdates.doctorId || safeUpdates.status) {
       const checkDate = safeUpdates.date || existingAppointment.date;
       const checkTime = safeUpdates.time || existingAppointment.time;
       const checkDoctor = safeUpdates.doctorId || existingAppointment.doctorId;
@@ -466,10 +511,10 @@ exports.update = async (req, res) => {
     const appointment = await Appointment.findOneAndUpdate(
       { _id: id, clinicId: req.clinicId },
       safeUpdates,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     )
       .populate('doctorId', 'staffname specialization')
-      .populate('patientId', 'name phone');
+      .populate('patientId', 'title firstName middleName lastName suffix phone');
 
     if (!appointment)
       return res.status(404).json({ success: false, message: 'Appointment not found' });
@@ -483,6 +528,8 @@ exports.update = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.code === 11000) return res.status(409).json({ success: false, message: 'Doctor already booked for this slot' });
+    if (err.name === 'ValidationError' || err.name === 'CastError') return res.status(400).json({ success: false, message: 'Invalid appointment fields' });
     logger.error('Update Appointment Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
@@ -499,7 +546,7 @@ exports.remove = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid appointment ID' });
 
     // ✅ Reason is required
-    if (!reason || !reason.trim())
+    if (typeof reason !== 'string' || !reason.trim())
       return res.status(400).json({
         success: false,
         message: 'Cancellation reason is required'
@@ -518,10 +565,10 @@ exports.remove = async (req, res) => {
         cancelledBy: req.user._id,
         cancellationReason: reason.trim()   // ✅ save reason
       },
-      { new: true }
+      { returnDocument: 'after' }
     )
       .populate('doctorId', 'staffname phone')
-      .populate('patientId', 'name phone');
+      .populate('patientId', 'title firstName middleName lastName suffix phone');
 
     if (!appointment)
       return res.status(404).json({
@@ -535,14 +582,14 @@ exports.remove = async (req, res) => {
 
     await Promise.all([
       sendWhatsApp(
-        appointment.patientId.phone,
-        `Hello ${appointment.patientId.name}, your appointment with Dr. ${appointment.doctorId.staffname}` +
+        appointment.patientId?.phone,
+        `Hello ${appointment.patientId?.name || 'Patient'}, your appointment with Dr. ${appointment.doctorId?.staffname || 'Doctor'}` +
         ` on ${dateStr} at ${appointment.time} has been cancelled.\nReason: ${reason.trim()}\nPlease contact the clinic to reschedule.`
       ),
       sendWhatsApp(
-        appointment.doctorId.phone,
-        `Hello Dr. ${appointment.doctorId.staffname}, the appointment with patient` +
-        ` ${appointment.patientId.name} on ${dateStr} at ${appointment.time} has been cancelled.\nReason: ${reason.trim()}`
+        appointment.doctorId?.phone,
+        `Hello Dr. ${appointment.doctorId?.staffname || 'Doctor'}, the appointment with patient` +
+        ` ${appointment.patientId?.name || 'Patient'} on ${dateStr} at ${appointment.time} has been cancelled.\nReason: ${reason.trim()}`
       )
     ]);
 
@@ -597,7 +644,7 @@ exports.getCalendar = async (req, res) => {
 
     const appointments = await Appointment.find(query)
       .populate('doctorId', 'staffname specialization')
-      .populate('patientId', 'name phone age gender')
+      .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
       .sort({ date: 1, time: 1 })
       .lean();
 

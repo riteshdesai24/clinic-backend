@@ -68,4 +68,10 @@ const AppointmentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Enforce the same slot rule under concurrent writes. Cancelled slots can be reused.
+AppointmentSchema.index({ clinicId: 1, doctorId: 1, date: 1, time: 1 }, {
+  unique: true,
+  partialFilterExpression: { status: { $in: ['PENDING', 'CONFIRMED', 'COMPLETED'] } }
+});
+
 module.exports = mongoose.model('Appointment', AppointmentSchema);

@@ -4,7 +4,7 @@ const mongoose = require('mongoose');
 const Doctor = require('../models/Doctor'); // old
 const User = require('../models/User');     // new
 
-const bcrypt = require('bcrypt');
+const bcrypt = require('bcryptjs');
 
 (async () => {
   try {

@@ -1,6 +1,13 @@
+const mongoose = require('mongoose');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 const Insurance = require('../models/Insurance');
+const Patient = require('../models/Patient');
+const logger = require('../utils/logger');
 const xlsx = require('xlsx');
+
+const VALID_STATUSES = ['ACTIVE', 'INACTIVE', 'EXPIRED', 'PENDING'];
+const NUMERIC_FIELDS = new Set(['premiumAmount', 'coverageAmount']);
+const DATE_FIELDS = new Set(['startDate', 'endDate']);
 
 const FIELD_ALIASES = {
   insurername: 'insuranceCompany',
@@ -54,30 +61,56 @@ const SUPPORTED_FIELDS = new Set([
 const normalizeHeader = (value) =>
   value.toString().trim().toLowerCase().replace(/[-_\s]/g, '');
 
-const parseValue = (field, value) => {
-  if (value === null || value === undefined || value === '') return undefined;
-  if (field === 'premiumAmount' || field === 'coverageAmount') {
-    const parsed = parseFloat(value);
-    return Number.isNaN(parsed) ? undefined : parsed;
+const parseValue = (field, value, { strict = false } = {}) => {
+  if (value === null || value === undefined || value === '') return { value: undefined };
+  if (NUMERIC_FIELDS.has(field)) {
+    if (typeof value === 'boolean' || (typeof value !== 'number' && typeof value !== 'string')) {
+      return { error: `${field} must be a non-negative number` };
+    }
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return strict ? { error: `${field} must be a non-negative number` } : { value: undefined };
+    }
+    return { value: parsed };
   }
-  if (field === 'startDate' || field === 'endDate') {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? undefined : date;
+  if (DATE_FIELDS.has(field)) {
+    if (!(value instanceof Date) && typeof value !== 'string' && typeof value !== 'number') {
+      return { error: `${field} must be a valid date` };
+    }
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return strict ? { error: `${field} must be a valid date` } : { value: undefined };
+    }
+    return { value: date };
   }
-  return value;
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    return { error: `${field} must be a string` };
+  }
+  const str = String(value).trim();
+  if (!str) return { value: undefined };
+  if (field === 'status') {
+    const upper = str.toUpperCase();
+    if (!VALID_STATUSES.includes(upper)) return { error: `status must be one of: ${VALID_STATUSES.join(', ')}` };
+    return { value: upper };
+  }
+  if (field === 'patientId' && !mongoose.isValidObjectId(str)) {
+    return { error: 'Invalid patientId' };
+  }
+  return { value: str };
 };
 
-const mapRowToInsurance = (row) => {
+const mapRowToInsurance = (row, options = {}) => {
   const insurance = {};
-  Object.keys(row).forEach((rawKey) => {
+  for (const rawKey of Object.keys(row)) {
     const normalized = normalizeHeader(rawKey);
     const field = FIELD_ALIASES[normalized] || normalized;
-    if (!SUPPORTED_FIELDS.has(field)) return;
+    if (!SUPPORTED_FIELDS.has(field)) continue;
 
-    const parsed = parseValue(field, row[rawKey]);
-    if (parsed !== undefined) insurance[field] = parsed;
-  });
-  return insurance;
+    const parsed = parseValue(field, row[rawKey], options);
+    if (parsed.error) return { error: parsed.error };
+    if (parsed.value !== undefined) insurance[field] = parsed.value;
+  }
+  return { data: insurance };
 };
 
 /**
@@ -87,8 +120,13 @@ const mapRowToInsurance = (row) => {
  */
 exports.create = async (req, res) => {
   try {
+    const { data, error } = mapRowToInsurance(req.body, { strict: true });
+    if (error) return res.status(400).json({ success: false, message: error });
+    if (data.patientId && !(await Patient.exists({ _id: data.patientId, clinicId: req.clinicId }))) {
+      return res.status(404).json({ success: false, message: 'Patient not found in this clinic' });
+    }
     const insurance = await Insurance.create({
-      ...mapRowToInsurance(req.body),
+      ...data,
       clinicId: req.clinicId
     });
 
@@ -98,13 +136,16 @@ exports.create = async (req, res) => {
       data: insurance
     });
   } catch (error) {
-    console.error('Create Insurance Error:', error);
+    logger.error('Create Insurance Error', { error: error.message });
 
     if (error.code === 11000) {
       return res.status(409).json({
         success: false,
         message: 'Insurance policy already exists'
       });
+    }
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+      return res.status(400).json({ success: false, message: error.message });
     }
 
     return res.status(500).json({
@@ -159,6 +200,9 @@ exports.list = async (req, res) => {
  */
 exports.getById = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid insurance ID' });
+    }
     const insurance = await Insurance.findOne({ _id: req.params.id, clinicId: req.clinicId });
 
     if (!insurance) {
@@ -173,7 +217,7 @@ exports.getById = async (req, res) => {
       data: insurance
     });
   } catch (error) {
-    console.error('Get Insurance Error:', error);
+    logger.error('Get Insurance Error', { error: error.message });
     return res.status(500).json({
       success: false,
       message: 'Internal server error'
@@ -188,10 +232,22 @@ exports.getById = async (req, res) => {
  */
 exports.update = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid insurance ID' });
+    }
+    const { data: updates, error } = mapRowToInsurance(req.body, { strict: true });
+    if (error) return res.status(400).json({ success: false, message: error });
+    if (!Object.keys(updates).length) {
+      return res.status(400).json({ success: false, message: 'No updatable insurance fields provided' });
+    }
+    if (updates.patientId && !(await Patient.exists({ _id: updates.patientId, clinicId: req.clinicId }))) {
+      return res.status(404).json({ success: false, message: 'Patient not found in this clinic' });
+    }
+
     const insurance = await Insurance.findOneAndUpdate(
       { _id: req.params.id, clinicId: req.clinicId },
-      mapRowToInsurance(req.body),
-      { new: true, runValidators: true }
+      updates,
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!insurance) {
@@ -207,7 +263,13 @@ exports.update = async (req, res) => {
       data: insurance
     });
   } catch (error) {
-    console.error('Update Insurance Error:', error);
+    logger.error('Update Insurance Error', { error: error.message });
+    if (error.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Insurance policy already exists' });
+    }
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     return res.status(500).json({
       success: false,
       message: 'Internal server error'
@@ -222,6 +284,9 @@ exports.update = async (req, res) => {
  */
 exports.remove = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid insurance ID' });
+    }
     const insurance = await Insurance.findOneAndDelete({ _id: req.params.id, clinicId: req.clinicId });
 
     if (!insurance) {
@@ -251,14 +316,19 @@ exports.remove = async (req, res) => {
  */
 exports.importFile = async (req, res) => {
   try {
-    if (!req.file) {
+    if (!req.file || !/\.(csv|xlsx|xls)$/i.test(req.file.originalname || '')) {
       return res.status(400).json({
         success: false,
-        message: 'No file uploaded. Please attach a CSV or XLSX file.'
+        message: 'No valid CSV or Excel file uploaded. Please attach a .csv, .xlsx, or .xls file.'
       });
     }
 
-    const workbook = xlsx.read(req.file.buffer, { type: 'buffer', cellDates: true });
+    let workbook;
+    try {
+      workbook = xlsx.read(req.file.buffer, { type: 'buffer', cellDates: true });
+    } catch {
+      return res.status(400).json({ success: false, message: 'Unable to read uploaded file.' });
+    }
     const sheetName = workbook.SheetNames[0];
     if (!sheetName) {
       return res.status(400).json({
@@ -269,6 +339,9 @@ exports.importFile = async (req, res) => {
 
     const sheet = workbook.Sheets[sheetName];
     const rows = xlsx.utils.sheet_to_json(sheet, { defval: '' });
+    if (rows.length > 5000) {
+      return res.status(400).json({ success: false, message: 'A maximum of 5000 rows can be imported at once.' });
+    }
     const results = {
       created: 0,
       updated: 0,
@@ -278,27 +351,35 @@ exports.importFile = async (req, res) => {
 
     for (let index = 0; index < rows.length; index += 1) {
       const rowNumber = index + 2;
-      const data = { ...mapRowToInsurance(rows[index]), clinicId: req.clinicId };
-      if (Object.keys(data).length === 0) {
+      const { data: mapped, error } = mapRowToInsurance(rows[index], { strict: true });
+      if (error) {
+        results.errors.push({ row: rowNumber, message: error });
+        continue;
+      }
+      if (Object.keys(mapped).length === 0) {
         results.skipped += 1;
         continue;
       }
+      if (mapped.patientId && !(await Patient.exists({ _id: mapped.patientId, clinicId: req.clinicId }))) {
+        results.errors.push({ row: rowNumber, message: 'Patient not found in this clinic' });
+        continue;
+      }
+      const data = { ...mapped, clinicId: req.clinicId };
 
-      const query = {};
-      query.clinicId = req.clinicId;
-      if (data.policyNumber) query.policyNumber = data.policyNumber;
-      else if (data.insurancePolicy) query.insurancePolicy = data.insurancePolicy;
-      else if (data.insuranceIdNumber) query.insuranceIdNumber = data.insuranceIdNumber;
+      const lookupField = data.policyNumber ? { policyNumber: data.policyNumber }
+        : data.insurancePolicy ? { insurancePolicy: data.insurancePolicy }
+          : data.insuranceIdNumber ? { insuranceIdNumber: data.insuranceIdNumber }
+            : null;
 
       try {
-        if (Object.keys(query).length > 0) {
-          const existing = await Insurance.findOne(query);
+        if (lookupField) {
+          const existing = await Insurance.findOne({ clinicId: req.clinicId, ...lookupField });
           if (existing) {
-          await Insurance.findOneAndUpdate(
-            { _id: existing._id, clinicId: req.clinicId },
-            data,
-            { new: true, runValidators: true }
-          );
+            await Insurance.findOneAndUpdate(
+              { _id: existing._id, clinicId: req.clinicId },
+              data,
+              { returnDocument: 'after', runValidators: true }
+            );
             results.updated += 1;
             continue;
           }

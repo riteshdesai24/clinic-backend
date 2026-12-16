@@ -14,7 +14,7 @@ const attachments = createAttachmentController(Staff, 'staff');
 router.post(
   '/',
   protect,
-  allowRoles('ADMIN', 'STAFF', 'DOCTOR'),
+  allowRoles('ADMIN'),
   controller.createStaff
 );
 
@@ -59,7 +59,7 @@ router.get(
 router.put(
   '/:id',
   protect,
-  allowRoles('ADMIN', 'STAFF', 'DOCTOR'),
+  allowRoles('ADMIN'),
   controller.updateStaff
 );
 

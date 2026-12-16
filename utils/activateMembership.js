@@ -39,7 +39,7 @@ module.exports = async (payment, paymentId, activatedAt = new Date()) => {
         planExpiresAt: payment.expiresAt
       }
     },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
 
   if (!user) throw new Error(`Clinic admin not found for payment ${payment.orderId}`);

@@ -6,6 +6,8 @@ const planSchema = new mongoose.Schema(
       type: String,
       unique: true,
       required: true,
+      trim: true,
+      uppercase: true,
       index: true
     },
 

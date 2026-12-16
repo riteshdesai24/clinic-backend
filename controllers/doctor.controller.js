@@ -4,16 +4,23 @@ const { profileRoleFor, withProfileRole } = require('../utils/publicProfileRole'
 const { readAccessMatrix } = require('../utils/accessMatrix');
 const { isValidAssetUrl } = require('../utils/userProfileFields');
 const readTeamMemberFields = require('../utils/teamMemberFields');
+const mongoSanitize = require('express-mongo-sanitize');
 const User = require('../models/User');
 const Appointment = require('../models/Appointment');
 const Attachment = require('../models/Attachment');
 const removeRecordAttachments = require('../utils/removeRecordAttachments');
 const mongoose = require('mongoose');
 const fs = require('fs');
-const bcrypt = require('bcryptjs');
-const sendEmail = require('../utils/sendEmail');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
+
+const EXTRA_DOCTOR_FIELDS = [
+  'available', 'isDoctorListVisible', 'loginEnabled', 'mobileAppAccessEnabled',
+  'isConsultant', 'isOrthodontist', 'isTeleCaller', 'isMarketing', 'isAccountant',
+  'phone2', 'phoneCountryCode', 'phone2CountryCode', 'workEmail', 'center', 'title',
+  'middleNames', 'registrationAuthority', 'whatsapp', 'website',
+  'workingHours', 'specialWorkingHours1', 'specialWorkingHours2', 'profilePic'
+];
 
 const discardProfileUpload = async (file) => {
   if (file?.path) await fs.promises.unlink(file.path).catch(() => {});
@@ -21,99 +28,14 @@ const discardProfileUpload = async (file) => {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const generateStrongPassword = () => {
-  const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  const lower = 'abcdefghijklmnopqrstuvwxyz';
-  const numbers = '0123456789';
-  const special = '@$!%*?&';
-  const all = upper + lower + numbers + special;
-
-  const password = [
-    upper[Math.floor(Math.random() * upper.length)],
-    lower[Math.floor(Math.random() * lower.length)],
-    numbers[Math.floor(Math.random() * numbers.length)],
-    special[Math.floor(Math.random() * special.length)],
-    ...Array.from({ length: 8 }, () => all[Math.floor(Math.random() * all.length)])
-  ];
-
-  return password.sort(() => Math.random() - 0.5).join('');
-};
-
-const sendDoctorWelcomeEmails = async ({ doctor, admin, rawPassword }) => {
-  const doctorHtml = `
-    <h2>Welcome to ${admin.clinicName}!</h2>
-    <p>Hi Dr. ${doctor.staffname},</p>
-    <p>Your doctor account has been created. Here are your login credentials:</p>
-    <table style="border-collapse:collapse; margin:16px 0;">
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Email:</td>
-        <td style="padding:8px 0;">${doctor.email}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Password:</td>
-        <td style="padding:8px 0;">${rawPassword}</td>
-      </tr>
-      ${doctor.specialization ? `
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Specialization:</td>
-        <td style="padding:8px 0;">${doctor.specialization}</td>
-      </tr>` : ''}
-    </table>
-    <p style="color:#e53e3e;">
-      <strong>Please change your password immediately after logging in.</strong>
-    </p>
-    <p>Login here: <a href="${process.env.FRONTEND_URL}/login">${process.env.FRONTEND_URL}/login</a></p>
-    <br/>
-    <p>Regards,<br/>${admin.clinicName} Team</p>
-  `;
-
-  const adminHtml = `
-    <h2>New Doctor Added — ${admin.clinicName}</h2>
-    <p>A new doctor account has been created:</p>
-    <table style="border-collapse:collapse; margin:16px 0;">
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Name:</td>
-        <td style="padding:8px 0;">Dr. ${doctor.staffname}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Email:</td>
-        <td style="padding:8px 0;">${doctor.email}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Phone:</td>
-        <td style="padding:8px 0;">${doctor.phone || 'N/A'}</td>
-      </tr>
-      ${doctor.specialization ? `
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Specialization:</td>
-        <td style="padding:8px 0;">${doctor.specialization}</td>
-      </tr>` : ''}
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Temporary Password:</td>
-        <td style="padding:8px 0;">${rawPassword}</td>
-      </tr>
-    </table>
-    <p>This is an automated notification.</p>
-  `;
-
-  await Promise.all([
-    sendEmail({
-      to: doctor.email,
-      subject: `Welcome to ${admin.clinicName} — Your Login Credentials`,
-      html: doctorHtml
-    }),
-    sendEmail({
-      to: admin.email, // ✅ ADMIN user's email = clinic's email
-      subject: `New Doctor Added — Dr. ${doctor.staffname}`,
-      html: adminHtml
-    })
-  ]);
-};
-
-// ─── Create Doctor ────────────────────────────────────────────────────────────
+const teamInvitation = require('../utils/teamInvitation');
 
 exports.create = async (req, res) => {
   try {
+    if (req.body && mongoSanitize.has(req.body)) {
+      await discardProfileUpload(req.file);
+      return res.status(400).json({ success: false, message: 'Invalid request keys' });
+    }
     const access = readAccessMatrix(req);
     if (access.status) {
       await discardProfileUpload(req.file);
@@ -123,12 +45,24 @@ exports.create = async (req, res) => {
     const { staffname, email, phone, specialization, available } = req.body;
     const registrationNumber = typeof req.body.registrationNumber === 'string' ? req.body.registrationNumber.trim() : '';
 
-    if (!staffname || !email) {
+    if (typeof staffname !== 'string' || !staffname.trim() || typeof email !== 'string' || !email.trim()) {
       await discardProfileUpload(req.file);
       return res.status(400).json({
         success: false,
         message: 'Name and email are required'
       });
+    }
+    if (phone !== undefined && typeof phone !== 'string') {
+      await discardProfileUpload(req.file);
+      return res.status(400).json({ success: false, message: 'phone must be a string' });
+    }
+    if (specialization !== undefined && typeof specialization !== 'string') {
+      await discardProfileUpload(req.file);
+      return res.status(400).json({ success: false, message: 'specialization must be a string' });
+    }
+    if (available !== undefined && typeof available !== 'boolean') {
+      await discardProfileUpload(req.file);
+      return res.status(400).json({ success: false, message: 'available must be a boolean' });
     }
 
     if (!registrationNumber) {
@@ -170,8 +104,7 @@ exports.create = async (req, res) => {
       });
     }
 
-    const rawPassword = generateStrongPassword();
-    const hashedPassword = await bcrypt.hash(rawPassword, 12);
+    const invitation = await teamInvitation();
 
     const profilePic = req.file
       ? `${(process.env.API_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '')}/uploads/profiles/${req.file.filename}`
@@ -187,7 +120,7 @@ exports.create = async (req, res) => {
       staffname: staffname.trim(),
       email: email.trim().toLowerCase(),
       phone: phone?.trim(),
-      password: hashedPassword,
+      ...invitation.fields,
       role: 'DOCTOR',
       profilePic,
       specialization: specialization?.trim(),
@@ -196,7 +129,7 @@ exports.create = async (req, res) => {
     });
 
     // ✅ Non-blocking — doctor is created even if email fails
-    sendDoctorWelcomeEmails({ doctor, admin, rawPassword }).catch((emailErr) => {
+    invitation.send(doctor.email).catch((emailErr) => {
       logger.error('Doctor welcome email failed', {
         doctorId: doctor._id,
         error: emailErr.message
@@ -209,17 +142,20 @@ exports.create = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Doctor created successfully. Login credentials sent via email.',
+      message: 'Doctor created successfully. Password setup email queued.',
       data: safeDoctor
     });
 
   } catch (err) {
     await discardProfileUpload(req.file);
-    if (err.name === 'ValidationError') {
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
       return res.status(400).json({ success: false, message: err.message });
     }
     if (err.code === 11000 && err.keyPattern?.email) {
       return res.status(409).json({ success: false, message: 'Email already exists' });
+    }
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Duplicate doctor record' });
     }
     logger.error('Create Doctor Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
@@ -249,14 +185,22 @@ exports.list = async (req, res) => {
       profileRole: { $ne: 'Owner and Doctor' }
     };
 
-    if (specialization) {
-      query.specialization = { $regex: specialization.trim(), $options: 'i' };
+    if (specialization !== undefined) {
+      if (typeof specialization !== 'string') {
+        return res.status(400).json({ success: false, message: 'Invalid specialization filter' });
+      }
+      if (specialization.trim()) {
+        query.specialization = parseAutocompleteQuery({ search: specialization }).regex;
+      }
     }
 
     const { term, regex } = parseAutocompleteQuery({ search });
     if (term) query.$or = ['staffname', 'email', 'phone', 'specialization'].map(field => ({ [field]: regex }));
 
     if (active !== undefined) {
+      if (!['true', 'false'].includes(String(active))) {
+        return res.status(400).json({ success: false, message: 'active must be true or false' });
+      }
       query.available = active === 'true';
     }
 
@@ -412,6 +356,10 @@ exports.getById = async (req, res) => {
 
 exports.update = async (req, res) => {
   try {
+    if (req.body && mongoSanitize.has(req.body)) {
+      await discardProfileUpload(req.file);
+      return res.status(400).json({ success: false, message: 'Invalid request keys' });
+    }
     const access = readAccessMatrix(req);
     if (access.status) {
       await discardProfileUpload(req.file);
@@ -425,25 +373,17 @@ exports.update = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid doctor ID' });
     }
 
-    if (Object.keys(req.body).some((key) => key.startsWith('$') || key.startsWith('accessMatrix.'))) {
-      await discardProfileUpload(req.file);
-      return res.status(400).json({ success: false, message: 'Invalid update fields.' });
+    const safeUpdates = readTeamMemberFields(req.body);
+    for (const field of EXTRA_DOCTOR_FIELDS) {
+      if (Object.hasOwn(req.body, field)) safeUpdates[field] = req.body[field];
     }
 
-    // ✅ Strip sensitive fields — can never be updated via this endpoint
-    const {
-      password,
-      role,
-      clinicId,
-      resetPasswordToken,
-      resetPasswordExpire,
-      plan,
-      accessMatrix,
-      ...safeUpdates
-    } = req.body;
-
     if (access.value) safeUpdates.accessMatrix = access.value;
-    if (typeof safeUpdates.profileRole === 'string') {
+    if (Object.hasOwn(safeUpdates, 'profileRole')) {
+      if (typeof safeUpdates.profileRole !== 'string') {
+        await discardProfileUpload(req.file);
+        return res.status(400).json({ success: false, message: 'profileRole must be a string' });
+      }
       safeUpdates.profileRole = decodeDropdownCode('profileRole', safeUpdates.profileRole.trim());
     }
 
@@ -462,7 +402,11 @@ exports.update = async (req, res) => {
       safeUpdates.registrationNumber = value.trim();
     }
 
-    if (safeUpdates.email) {
+    if (Object.hasOwn(safeUpdates, 'email')) {
+      if (typeof safeUpdates.email !== 'string') {
+        await discardProfileUpload(req.file);
+        return res.status(400).json({ success: false, message: 'Invalid email format' });
+      }
       safeUpdates.email = safeUpdates.email.trim().toLowerCase();
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       if (!emailRegex.test(safeUpdates.email)) {
@@ -483,7 +427,7 @@ exports.update = async (req, res) => {
     const doctor = await User.findOneAndUpdate(
       { _id: id, clinicId: req.clinicId, role: access.value ? 'DOCTOR' : { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } },
       safeUpdates,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     ).select('-password -resetPasswordToken -resetPasswordExpire');
 
     if (!doctor) {
@@ -501,6 +445,13 @@ exports.update = async (req, res) => {
 
   } catch (err) {
     await discardProfileUpload(req.file);
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    if (err.code === 11000) {
+      const message = err.keyPattern?.email ? 'Email already in use' : 'Duplicate doctor field';
+      return res.status(409).json({ success: false, message });
+    }
     logger.error('Update Doctor Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }

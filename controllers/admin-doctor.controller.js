@@ -84,8 +84,8 @@ exports.deleteCurrent = async (req, res) => {
   try {
     const doctor = await User.findOneAndUpdate(
       { _id: req.user._id, role: 'ADMIN_DOCTOR' },
-      { $set: { isActive: false } },
-      { new: true }
+      { $set: { isActive: false }, $inc: { tokenVersion: 1 } },
+      { returnDocument: 'after' }
     );
     if (!doctor) return res.status(404).json({ success: false, message: 'Admin doctor not found' });
     return res.json({ success: true, message: 'Admin doctor deactivated successfully' });

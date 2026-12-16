@@ -12,7 +12,6 @@ const allowedTypes = {
   '.jpeg': ['image/jpeg'],
   '.png': ['image/png'],
   '.gif': ['image/gif'],
-  '.svg': ['image/svg+xml'],
   '.xls': ['application/vnd.ms-excel'],
   '.xlsx': ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
   '.csv': ['text/csv', 'text/plain', 'application/vnd.ms-excel'],

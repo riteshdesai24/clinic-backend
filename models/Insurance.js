@@ -64,7 +64,8 @@ const insuranceSchema = new mongoose.Schema(
     },
     contactEmail: {
       type: String,
-      trim: true
+      trim: true,
+      lowercase: true
     },
     contactPhone: {
       type: String,

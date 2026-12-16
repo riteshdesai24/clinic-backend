@@ -1,5 +1,6 @@
 const User = require('../models/User');
 const clinicApiResponse = require('../utils/clinicApiResponse');
+const logger = require('../utils/logger');
 
 exports.getCurrentUser = async (req, res) => {
   try {
@@ -24,7 +25,7 @@ exports.getCurrentUser = async (req, res) => {
       message: 'Profile loaded successfully'
     }));
   } catch (error) {
-    console.error('Get Current User Error:', error);
+    logger.error('Get Current User Error', { error: error.message });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };

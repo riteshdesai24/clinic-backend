@@ -11,20 +11,28 @@ exports.protect = async (req, res, next) => {
     }
 
     const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (!decoded.userId || decoded.purpose || decoded.role === 'SUPER_ADMIN') {
+      return res.status(401).json({ success: false, message: 'Invalid session' });
+    }
 
-    const user = await User.findById(decoded.userId).select('-password -resetPasswordToken -resetPasswordExpire');
+    const user = await User.findById(decoded.userId).select('+tokenVersion');
 
     if (!user) {
       return res.status(401).json({ success: false, message: 'User no longer exists' });
     }
 
-    if (!user.isActive) {
+    const clinicId = user.clinicId || user._id;
+    if (decoded.role !== user.role || String(clinicId) !== decoded.clinicId ||
+        (decoded.tokenVersion ?? 0) !== user.tokenVersion) {
+      return res.status(401).json({ success: false, message: 'Please sign in again' });
+    }
+    if (!user.isActive || user.isDeleted || user.loginEnabled === false) {
       return res.status(403).json({ success: false, message: 'Account is deactivated' });
     }
 
     req.user = user;
-    req.clinicId = decoded.clinicId; // ✅ token already carries this — use it
+    req.clinicId = String(clinicId);
     next();
 
   } catch (error) {

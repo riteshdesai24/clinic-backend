@@ -39,6 +39,30 @@ const ALLOWED_FIELDS = [
   'bloodGroup', 'discProfile'
 ];
 
+const STRING_FIELDS = new Set([
+  'title', 'firstName', 'middleName', 'lastName', 'suffix',
+  'gender', 'maritalStatus',
+  'phone', 'email', 'alternatePhone', 'preferredContactMethod',
+  'whatsappNumber', 'otherMobile', 'workEmail',
+  'landlineNumber', 'areaCode',
+  'emergencyContactName', 'emergencyRelationship', 'emergencyContactNumber',
+  'emergencyContactEmail',
+  'spouseName', 'spouseContactNumber', 'generalPractitioner',
+  'address1', 'address2', 'address3', 'locality', 'city', 'state',
+  'country', 'pincode',
+  'medicalAllergies', 'currentMedications', 'chronicConditions', 'pastSurgeries',
+  'previousHospitalizations', 'familyHistory', 'smokingStatus',
+  'alcoholConsumption', 'exerciseFrequency', 'dietaryHabits', 'allergicTo', 'habits',
+  'insuranceCompany', 'insuranceSubCompany', 'insurancePolicy',
+  'insuranceIdNumber', 'insuranceGroupNumber', 'policyHolderName',
+  'insuranceRelationship', 'insurancePhone', 'secondaryInsuranceProvider',
+  'secondaryInsurancePolicy', 'billingMethod',
+  'language', 'religion', 'occupation', 'ethnicGroup', 'race',
+  'bloodGroup', 'discProfile'
+]);
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 function pickAllowed(body) {
   const out = {};
   for (const key of ALLOWED_FIELDS) {
@@ -48,28 +72,41 @@ function pickAllowed(body) {
 }
 
 function sanitize(data) {
-  if (data.firstName) data.firstName = data.firstName.trim();
-  if (data.lastName) data.lastName = data.lastName.trim();
-  if (data.middleName) data.middleName = data.middleName.trim();
-  if (data.phone) data.phone = data.phone.trim();
-  if (data.email) data.email = data.email.trim().toLowerCase();
-  if (data.workEmail) data.workEmail = data.workEmail.trim().toLowerCase();
-  if (data.emergencyContactEmail) data.emergencyContactEmail = data.emergencyContactEmail.trim().toLowerCase();
+  for (const field of STRING_FIELDS) {
+    if (data[field] === undefined || data[field] === null) continue;
+    if (typeof data[field] !== 'string') {
+      return { error: `${field} must be a string` };
+    }
+    data[field] = data[field].trim();
+  }
+  if (data.email) {
+    data.email = data.email.toLowerCase();
+    if (!EMAIL_REGEX.test(data.email)) return { error: 'Invalid email format' };
+  }
+  if (data.workEmail) {
+    data.workEmail = data.workEmail.toLowerCase();
+    if (!EMAIL_REGEX.test(data.workEmail)) return { error: 'Invalid workEmail format' };
+  }
+  if (data.emergencyContactEmail) {
+    data.emergencyContactEmail = data.emergencyContactEmail.toLowerCase();
+    if (!EMAIL_REGEX.test(data.emergencyContactEmail)) return { error: 'Invalid emergencyContactEmail format' };
+  }
   if (data.gender) {
-    const gender = String(data.gender).trim().toUpperCase();
+    const gender = data.gender.toUpperCase();
     data.gender = ({ MA: 'MALE', FE: 'FEMALE', TR: 'TRANSGENDER', UN: 'UNKNOWN' })[gender] || gender;
   }
   if (data.maritalStatus) {
-    const maritalStatus = String(data.maritalStatus).trim().toUpperCase();
+    const maritalStatus = data.maritalStatus.toUpperCase();
     data.maritalStatus = ({ SI: 'SINGLE', MA: 'MARRIED', DI: 'DIVORCED', WI: 'WIDOWED' })[maritalStatus] || maritalStatus;
   }
 
   // p-multiSelect sends arrays already; guard against a stray string anyway
-  if (data.medicalConditions && !Array.isArray(data.medicalConditions)) {
-    data.medicalConditions = [data.medicalConditions];
-  }
-  if (data.dentalConditions && !Array.isArray(data.dentalConditions)) {
-    data.dentalConditions = [data.dentalConditions];
+  for (const listField of ['medicalConditions', 'dentalConditions']) {
+    if (data[listField] === undefined) continue;
+    if (typeof data[listField] === 'string') data[listField] = [data[listField]];
+    if (!Array.isArray(data[listField]) || data[listField].some((item) => typeof item !== 'string')) {
+      return { error: `${listField} must be an array of strings` };
+    }
   }
 
   // Empty numeric/date controls should clear these optional fields cleanly.
@@ -77,7 +114,7 @@ function sanitize(data) {
     if (data[field] === '') data[field] = null;
   }
 
-  return data;
+  return { data };
 }
 
 const PHONE_REGEX = /^[0-9+\-\s()]{7,15}$/;
@@ -86,7 +123,10 @@ const PHONE_REGEX = /^[0-9+\-\s()]{7,15}$/;
 
 exports.create = async (req, res) => {
   try {
-    const data = sanitize(pickAllowed(req.body));
+    const { data, error } = sanitize(pickAllowed(req.body));
+    if (error) {
+      return res.status(400).json({ success: false, message: error });
+    }
 
     // ✅ Validate required fields — matches patientForm required validators
     if (!data.firstName || !data.lastName || !data.phone) {
@@ -347,7 +387,10 @@ exports.update = async (req, res) => {
     }
 
     // ✅ Only whitelisted, sanitized fields — clinicId can never be overwritten
-    const safeUpdates = sanitize(pickAllowed(req.body));
+    const { data: safeUpdates, error } = sanitize(pickAllowed(req.body));
+    if (error) {
+      return res.status(400).json({ success: false, message: error });
+    }
 
     // ✅ Validate phone if being updated
     if (safeUpdates.phone) {
@@ -369,7 +412,7 @@ exports.update = async (req, res) => {
     const patient = await Patient.findOneAndUpdate(
       { _id: id, clinicId: req.clinicId },
       safeUpdates,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!patient) {
@@ -385,6 +428,9 @@ exports.update = async (req, res) => {
     });
 
   } catch (err) {
+    if (err.code === 11000 && err.keyPattern?.phone) {
+      return res.status(409).json({ success: false, message: 'Phone already in use by another patient' });
+    }
     logger.error('Update Patient Error', { error: err.message, stack: err.stack });
     if (err.name === 'ValidationError' || err.name === 'CastError') {
       return res.status(400).json({ success: false, message: err.message });

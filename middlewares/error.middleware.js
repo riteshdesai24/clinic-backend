@@ -1,17 +1,12 @@
-/**
- * ============================
- * CENTRAL ERROR HANDLER
- * ============================
- * IMPORTANT:
- * ❌ Do NOT use try/catch here
- * ❌ Do NOT throw errors here
- * ✔ This is the FINAL middleware
- */
-module.exports = (err, req, res, next) => {
-  console.error(err);
+const logger = require('../utils/logger');
 
-  return res.status(err.statusCode || 500).json({
+module.exports = (err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.name === 'MulterError' ? (err.code === 'LIMIT_FILE_SIZE' ? 413 : 400)
+    : err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) logger.error('Unhandled request error', { name: err.name });
+  return res.status(status).json({
     success: false,
-    message: err.message || 'Internal Server Error'
+    message: status === 500 ? 'Internal server error' : status === 413 ? 'Request too large' : 'Invalid request'
   });
 };

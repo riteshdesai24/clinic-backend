@@ -6,128 +6,13 @@ const readTeamMemberFields = require('../utils/teamMemberFields');
 const User = require('../models/User');
 const removeRecordAttachments = require('../utils/removeRecordAttachments');
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
-const sendEmail = require('../utils/sendEmail');
-const sendSMS = require('../utils/sendSMS');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const ALLOWED_ROLES = ['STAFF', 'DOCTOR'];
-const generateStrongPassword = () => {
-  const upper   = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  const lower   = 'abcdefghijklmnopqrstuvwxyz';
-  const numbers = '0123456789';
-  const special = '@$!%*?&';
-  const all     = upper + lower + numbers + special;
-
-  const password = [
-    upper[Math.floor(Math.random() * upper.length)],
-    lower[Math.floor(Math.random() * lower.length)],
-    numbers[Math.floor(Math.random() * numbers.length)],
-    special[Math.floor(Math.random() * special.length)],
-    ...Array.from({ length: 8 }, () => all[Math.floor(Math.random() * all.length)])
-  ];
-
-  return password.sort(() => Math.random() - 0.5).join('');
-};
-
-// ─── Notifications ────────────────────────────────────────────────────────────
-
-const sendWelcomeNotifications = async ({ member, admin, rawPassword }) => {
-  const roleLabel = member.role === 'DOCTOR' ? 'Doctor' : 'Staff';
-
-  const memberHtml = `
-    <h2>Welcome to ${admin.clinicName}!</h2>
-    <p>Hi ${member.staffname},</p>
-    <p>Your ${roleLabel} account has been created at <strong>${admin.clinicName}</strong>. Here are your login credentials:</p>
-    <table style="border-collapse:collapse; margin:16px 0;">
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Clinic:</td>
-        <td style="padding:8px 0;">${admin.clinicName}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Email:</td>
-        <td style="padding:8px 0;">${member.email}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Password:</td>
-        <td style="padding:8px 0;">${rawPassword}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Role:</td>
-        <td style="padding:8px 0;">${member.role}</td>
-      </tr>
-      ${member.specialization ? `
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Specialization:</td>
-        <td style="padding:8px 0;">${member.specialization}</td>
-      </tr>` : ''}
-    </table>
-    <p style="color:#e53e3e;"><strong>Please change your password immediately after logging in.</strong></p>
-    <p>Login here: <a href="${process.env.FRONTEND_URL}/login">${process.env.FRONTEND_URL}/login</a></p>
-    <br/>
-    <p>Regards,<br/>${admin.clinicName} Team</p>
-  `;
-
-  const adminHtml = `
-    <h2>New ${roleLabel} Added — ${admin.clinicName}</h2>
-    <p>A new ${roleLabel} account has been created:</p>
-    <table style="border-collapse:collapse; margin:16px 0;">
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Name:</td>
-        <td style="padding:8px 0;">${member.staffname}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Email:</td>
-        <td style="padding:8px 0;">${member.email}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Phone:</td>
-        <td style="padding:8px 0;">${member.phone || 'N/A'}</td>
-      </tr>
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Role:</td>
-        <td style="padding:8px 0;">${member.role}</td>
-      </tr>
-      ${member.specialization ? `
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Specialization:</td>
-        <td style="padding:8px 0;">${member.specialization}</td>
-      </tr>` : ''}
-      <tr>
-        <td style="padding:8px 16px 8px 0; font-weight:bold;">Temporary Password:</td>
-        <td style="padding:8px 0;">${rawPassword}</td>
-      </tr>
-    </table>
-    <p>This is an automated notification.</p>
-  `;
-
-  const smsText =
-    `Welcome to ${admin.clinicName}!\n` +
-    `Your ${roleLabel} account is ready.\n` +
-    `Email: ${member.email}\n` +
-    `Password: ${rawPassword}\n` +
-    `Please change your password after first login.\n` +
-    `Login: ${process.env.FRONTEND_URL}/login`;
-
-  await Promise.allSettled([
-    sendEmail({
-      to: member.email,
-      subject: `Welcome to ${admin.clinicName} — Your Login Credentials`,
-      html: memberHtml
-    }),
-    sendEmail({
-      to: admin.email,
-      subject: `New ${roleLabel} Added — ${member.staffname}`,
-      html: adminHtml
-    }),
-    sendSMS({ to: member.phone, message: smsText })
-  ]);
-};
-
-// ─── Create Staff / Doctor ────────────────────────────────────────────────────
+const teamInvitation = require('../utils/teamInvitation');
 
 exports.createStaff = async (req, res) => {
   try {
@@ -138,25 +23,30 @@ exports.createStaff = async (req, res) => {
 
     const { staffname, email, phone, role = 'STAFF', specialization } = req.body;
 
-    if (!staffname || !email || !phone) {
+    if (typeof staffname !== 'string' || !staffname.trim() ||
+        typeof email !== 'string' || !email.trim() ||
+        typeof phone !== 'string' || !phone.trim()) {
       return res.status(400).json({
         success: false,
         message: 'staffname, email and phone are required'
       });
     }
 
-    if (!ALLOWED_ROLES.includes(role)) {
+    if (typeof role !== 'string' || !ALLOWED_ROLES.includes(role)) {
       return res.status(400).json({
         success: false,
         message: `Invalid role. Allowed roles: ${ALLOWED_ROLES.join(', ')}`
       });
     }
 
-    if (role === 'DOCTOR' && !specialization) {
+    if (role === 'DOCTOR' && (typeof specialization !== 'string' || !specialization.trim())) {
       return res.status(400).json({
         success: false,
         message: 'specialization is required for DOCTOR role'
       });
+    }
+    if (specialization !== undefined && typeof specialization !== 'string') {
+      return res.status(400).json({ success: false, message: 'specialization must be a string' });
     }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -187,8 +77,7 @@ exports.createStaff = async (req, res) => {
       });
     }
 
-    const rawPassword    = generateStrongPassword();
-    const hashedPassword = await bcrypt.hash(rawPassword, 12);
+    const invitation = await teamInvitation();
 
     // ✅ clinicId = admin's _id, stamped on every staff/doctor they create
     const newMember = await User.create({
@@ -198,12 +87,12 @@ exports.createStaff = async (req, res) => {
       staffname: staffname.trim(),
       email:     email.trim().toLowerCase(),
       phone:     phone.trim(),
-      password:  hashedPassword,
+      ...invitation.fields,
       role,
       ...(role === 'DOCTOR' && { specialization: specialization.trim() })
     });
 
-    sendWelcomeNotifications({ member: newMember, admin, rawPassword }).catch((err) => {
+    invitation.send(newMember.email).catch((err) => {
       logger.error('Welcome notification failed', { memberId: newMember._id, error: err.message });
     });
 
@@ -213,16 +102,19 @@ exports.createStaff = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: `${role} created successfully. Login credentials sent via email and SMS.`,
+      message: `${role} created successfully. Password setup email queued.`,
       data: safeData
     });
 
   } catch (err) {
-    if (err.name === 'ValidationError') {
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
       return res.status(400).json({ success: false, message: err.message });
     }
     if (err.code === 11000 && err.keyPattern?.email) {
       return res.status(409).json({ success: false, message: 'Email already exists' });
+    }
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Duplicate member record' });
     }
     logger.error('Create Member Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
@@ -374,12 +266,18 @@ exports.updateStaff = async (req, res) => {
     const safeUpdates = readTeamMemberFields(req.body);
 
     if (access.value) safeUpdates.accessMatrix = access.value;
-    if (typeof safeUpdates.profileRole === 'string') {
+    if (Object.hasOwn(safeUpdates, 'profileRole')) {
+      if (typeof safeUpdates.profileRole !== 'string') {
+        return res.status(400).json({ success: false, message: 'profileRole must be a string' });
+      }
       safeUpdates.profileRole = decodeDropdownCode('profileRole', safeUpdates.profileRole.trim());
     }
 
     // The form uses ST for a general staff member; the API stores STAFF.
     if (req.body.role !== undefined) {
+      if (typeof req.body.role !== 'string') {
+        return res.status(400).json({ success: false, message: 'Invalid role' });
+      }
       const requestedRole = req.body.role === 'ST' ? 'STAFF' : req.body.role;
       if (!ALLOWED_ROLES.includes(requestedRole)) {
         return res.status(400).json({
@@ -392,12 +290,19 @@ exports.updateStaff = async (req, res) => {
 
     // The form has separate name inputs; keep the legacy display name in sync.
     if (req.body.firstName !== undefined || req.body.lastName !== undefined) {
-      const firstName = String(req.body.firstName ?? '').trim();
-      const lastName = String(req.body.lastName ?? '').trim();
+      if ((req.body.firstName !== undefined && typeof req.body.firstName !== 'string') ||
+          (req.body.lastName !== undefined && typeof req.body.lastName !== 'string')) {
+        return res.status(400).json({ success: false, message: 'firstName and lastName must be strings' });
+      }
+      const firstName = (req.body.firstName ?? '').trim();
+      const lastName = (req.body.lastName ?? '').trim();
       safeUpdates.staffname = `${firstName} ${lastName}`.trim();
     }
 
-    if (safeUpdates.email) {
+    if (Object.hasOwn(safeUpdates, 'email')) {
+      if (typeof safeUpdates.email !== 'string') {
+        return res.status(400).json({ success: false, message: 'Invalid email format' });
+      }
       safeUpdates.email = safeUpdates.email.trim().toLowerCase();
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       if (!emailRegex.test(safeUpdates.email)) {
@@ -415,7 +320,7 @@ exports.updateStaff = async (req, res) => {
     const member = await User.findOneAndUpdate(
       { _id: id, clinicId: req.clinicId, role: { $in: ALLOWED_ROLES } },
       safeUpdates,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     ).select('-password -resetPasswordToken -resetPasswordExpire');
 
     if (!member) {
@@ -427,6 +332,13 @@ exports.updateStaff = async (req, res) => {
     return res.json({ success: true, message: 'Updated successfully', data: withProfileRole(member) });
 
   } catch (err) {
+    if (err.name === 'ValidationError' || err.name === 'CastError') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    if (err.code === 11000) {
+      const message = err.keyPattern?.email ? 'Email already in use' : 'Duplicate member field';
+      return res.status(409).json({ success: false, message });
+    }
     logger.error('Update Member Error', { error: err.message, stack: err.stack });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }

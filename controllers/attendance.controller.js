@@ -1,6 +1,15 @@
 const Attendance = require('../models/Attendance');
 const User = require('../models/User');
 const mongoose = require('mongoose');
+const logger = require('../utils/logger');
+
+const DATE_STRING_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const ALLOWED_STATUSES = ['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE'];
+const isValidDateString = (value) => {
+  if (typeof value !== 'string' || !DATE_STRING_REGEX.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
 
 // Helper: return today's date as YYYY-MM-DD in local time
 function todayString() {
@@ -34,6 +43,9 @@ exports.clockIn = async (req, res) => {
     const staffId = req.user.id;
     const clinicId = req.clinicId;
     const date = todayString();
+    if (req.body.note !== undefined && typeof req.body.note !== 'string') {
+      return res.status(400).json({ success: false, message: 'note must be a string' });
+    }
 
     // Prevent duplicate clock-in on the same day
     const existing = await Attendance.findOne({ clinicId, staffId, date });
@@ -56,7 +68,7 @@ exports.clockIn = async (req, res) => {
       date,
       clockIn,
       status,
-      note: req.body.note || ''
+      note: req.body.note?.trim() || ''
     });
 
     return res.status(201).json({
@@ -66,7 +78,10 @@ exports.clockIn = async (req, res) => {
     });
 
   } catch (err) {
-    console.error('Clock In Error:', err);
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Already clocked in today' });
+    }
+    logger.error('Clock In Error', { error: err.message });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };
@@ -84,6 +99,9 @@ exports.clockOut = async (req, res) => {
     const staffId = req.user.id;
     const clinicId = req.clinicId;
     const date = todayString();
+    if (req.body.note !== undefined && typeof req.body.note !== 'string') {
+      return res.status(400).json({ success: false, message: 'note must be a string' });
+    }
 
     const attendance = await Attendance.findOne({ clinicId, staffId, date });
 
@@ -115,7 +133,7 @@ exports.clockOut = async (req, res) => {
     attendance.clockOut = clockOut;
     attendance.durationMinutes = durationMinutes;
     attendance.status = status;
-    if (req.body.note) attendance.note = req.body.note;
+    if (req.body.note) attendance.note = req.body.note.trim();
 
     await attendance.save();
 
@@ -126,7 +144,7 @@ exports.clockOut = async (req, res) => {
     });
 
   } catch (err) {
-    console.error('Clock Out Error:', err);
+    logger.error('Clock Out Error', { error: err.message });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };
@@ -148,6 +166,12 @@ exports.getMyAttendance = async (req, res) => {
 
     const query = { clinicId, staffId };
 
+    if (from !== undefined && !isValidDateString(from)) {
+      return res.status(400).json({ success: false, message: 'from must be a valid YYYY-MM-DD date' });
+    }
+    if (to !== undefined && !isValidDateString(to)) {
+      return res.status(400).json({ success: false, message: 'to must be a valid YYYY-MM-DD date' });
+    }
     if (from || to) {
       query.date = {};
       if (from) query.date.$gte = from;
@@ -238,12 +262,23 @@ exports.listAttendance = async (req, res) => {
 
     const query = { clinicId };
 
-    if (staffId) query.staffId = staffId;
-    if (status) query.status = status;
+    if (staffId) {
+      if (!mongoose.isValidObjectId(staffId)) return res.status(400).json({ success: false, message: 'Invalid staffId' });
+      query.staffId = staffId;
+    }
+    if (status) {
+      if (typeof status !== 'string' || !ALLOWED_STATUSES.includes(status)) {
+        return res.status(400).json({ success: false, message: `Status must be one of: ${ALLOWED_STATUSES.join(', ')}` });
+      }
+      query.status = status;
+    }
 
-    if (date) {
+    if (date !== undefined) {
+      if (!isValidDateString(date)) return res.status(400).json({ success: false, message: 'date must be a valid YYYY-MM-DD date' });
       query.date = date;
-    } else if (from || to) {
+    } else if (from !== undefined || to !== undefined) {
+      if (from !== undefined && !isValidDateString(from)) return res.status(400).json({ success: false, message: 'from must be a valid YYYY-MM-DD date' });
+      if (to !== undefined && !isValidDateString(to)) return res.status(400).json({ success: false, message: 'to must be a valid YYYY-MM-DD date' });
       query.date = {};
       if (from) query.date.$gte = from;
       if (to) query.date.$lte = to;
@@ -307,28 +342,49 @@ exports.markAttendance = async (req, res) => {
         message: 'staffId, date, and status are required'
       });
     }
+    if (!mongoose.isValidObjectId(staffId)) {
+      return res.status(400).json({ success: false, message: 'Invalid staffId' });
+    }
+    if (!isValidDateString(date)) {
+      return res.status(400).json({ success: false, message: 'date must be a valid YYYY-MM-DD date' });
+    }
+    if (note !== undefined && typeof note !== 'string') {
+      return res.status(400).json({ success: false, message: 'note must be a string' });
+    }
 
-    const allowedStatuses = ['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE'];
-    if (!allowedStatuses.includes(status)) {
+    if (typeof status !== 'string' || !ALLOWED_STATUSES.includes(status)) {
       return res.status(400).json({
         success: false,
-        message: `Status must be one of: ${allowedStatuses.join(', ')}`
+        message: `Status must be one of: ${ALLOWED_STATUSES.join(', ')}`
       });
     }
 
     // Verify staff belongs to this clinic
-    const staff = await User.findOne({ _id: staffId, clinicId });
+    const staff = await User.findOne({ _id: staffId, clinicId, isDeleted: { $ne: true } });
     if (!staff) {
       return res.status(404).json({ success: false, message: 'Staff not found' });
     }
 
-    const updateData = { status, note: note || '' };
-    if (clockIn) updateData.clockIn = new Date(clockIn);
-    if (clockOut) {
-      updateData.clockOut = new Date(clockOut);
+    const updateData = { status, note: note?.trim() || '' };
+    if (clockIn !== undefined && clockIn !== null && clockIn !== '') {
+      const parsedClockIn = new Date(clockIn);
+      if (Number.isNaN(parsedClockIn.getTime())) {
+        return res.status(400).json({ success: false, message: 'Invalid clockIn date' });
+      }
+      updateData.clockIn = parsedClockIn;
+    }
+    if (clockOut !== undefined && clockOut !== null && clockOut !== '') {
+      const parsedClockOut = new Date(clockOut);
+      if (Number.isNaN(parsedClockOut.getTime())) {
+        return res.status(400).json({ success: false, message: 'Invalid clockOut date' });
+      }
+      updateData.clockOut = parsedClockOut;
       if (updateData.clockIn) {
+        if (parsedClockOut < updateData.clockIn) {
+          return res.status(400).json({ success: false, message: 'clockOut must be after clockIn' });
+        }
         updateData.durationMinutes = Math.round(
-          (new Date(clockOut) - new Date(clockIn)) / (1000 * 60)
+          (parsedClockOut - updateData.clockIn) / (1000 * 60)
         );
       }
     }
@@ -336,7 +392,7 @@ exports.markAttendance = async (req, res) => {
     const attendance = await Attendance.findOneAndUpdate(
       { clinicId, staffId, date },
       { $set: updateData },
-      { new: true, upsert: true }
+      { returnDocument: 'after', upsert: true, runValidators: true }
     );
 
     return res.json({
@@ -346,7 +402,7 @@ exports.markAttendance = async (req, res) => {
     });
 
   } catch (err) {
-    console.error('Mark Attendance Error:', err);
+    logger.error('Mark Attendance Error', { error: err.message });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };
@@ -369,8 +425,13 @@ exports.getAttendanceSummary = async (req, res) => {
       clinicId: new mongoose.Types.ObjectId(clinicId)
     };
 
-    if (staffId) matchStage.staffId = new mongoose.Types.ObjectId(staffId);
+    if (staffId) {
+      if (!mongoose.isValidObjectId(staffId)) return res.status(400).json({ success: false, message: 'Invalid staffId' });
+      matchStage.staffId = new mongoose.Types.ObjectId(staffId);
+    }
 
+    if (from !== undefined && !isValidDateString(from)) return res.status(400).json({ success: false, message: 'from must be a valid YYYY-MM-DD date' });
+    if (to !== undefined && !isValidDateString(to)) return res.status(400).json({ success: false, message: 'to must be a valid YYYY-MM-DD date' });
     if (from || to) {
       matchStage.date = {};
       if (from) matchStage.date.$gte = from;
@@ -435,6 +496,9 @@ exports.getAttendanceSummary = async (req, res) => {
  */
 exports.deleteAttendance = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid attendance ID' });
+    }
     const record = await Attendance.findOneAndDelete({
       _id: req.params.id,
       clinicId: req.clinicId
@@ -447,7 +511,7 @@ exports.deleteAttendance = async (req, res) => {
     return res.json({ success: true, message: 'Attendance record deleted' });
 
   } catch (err) {
-    console.error('Delete Attendance Error:', err);
+    logger.error('Delete Attendance Error', { error: err.message });
     return res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };

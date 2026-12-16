@@ -18,10 +18,13 @@ exports.login = async (req, res) => {
   try {
     let { email, phone, identifier, password } = req.body;
 
+    if (email != null && typeof email !== 'string') return res.status(400).json({ success: false, message: 'Invalid email' });
+    if (phone != null && typeof phone !== 'string') return res.status(400).json({ success: false, message: 'Invalid phone' });
+    if (identifier != null && typeof identifier !== 'string') return res.status(400).json({ success: false, message: 'Invalid identifier' });
     email = email?.trim().toLowerCase();
     const loginId = identifier || phone || email;
 
-    if (!loginId || !password) {
+    if (typeof loginId !== 'string' || !loginId.trim() || typeof password !== 'string' || !password) {
       return res.status(400).json({
         success: false,
         message: 'Phone or email and password are required'
@@ -37,7 +40,7 @@ exports.login = async (req, res) => {
       : adminPhone
         ? adminPhoneFilter(adminPhone)
         : { email: String(loginId).trim().toLowerCase() };
-    const loginFields = '+password +logoContentType +logoContent';
+    const loginFields = '+password +tokenVersion +logoContentType +logoContent';
     let user = await User.findOne(loginFilter).select(loginFields);
     if (!user && normalizedPhone && adminPhone) {
       user = await User.findOne({ role: { $in: clinicAdminRoles }, phone: adminPhone }).select(loginFields);
@@ -50,7 +53,7 @@ exports.login = async (req, res) => {
       });
     }
 
-    if (!user.isActive) {
+    if (!user.isActive || user.isDeleted) {
       return res.status(403).json({
         success: false,
         message: 'Account is deactivated. Please contact support.'
@@ -103,7 +106,7 @@ exports.changePassword = async (req, res) => {
     const userId = req.user._id;
     const { oldPassword, newPassword } = req.body;
 
-    if (!oldPassword || !newPassword) {
+    if (typeof oldPassword !== 'string' || !oldPassword || !newPassword) {
       return res.status(400).json({
         success: false,
         message: 'Old password and new password are required'
@@ -134,8 +137,12 @@ exports.changePassword = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Old password is incorrect' });
     }
 
-    user.password = await bcrypt.hash(newPassword, 12);
-    await user.save();
+    const result = await User.updateOne({ _id: userId, password: user.password }, {
+      $set: { password: await bcrypt.hash(newPassword, 12) },
+      $inc: { tokenVersion: 1 },
+      $unset: { resetPasswordToken: 1, resetPasswordExpire: 1 }
+    });
+    if (!result.modifiedCount) return res.status(409).json({ success: false, message: 'Password already changed' });
 
     logger.info(`Password changed for user: ${userId}`);
 
@@ -152,6 +159,7 @@ exports.changePassword = async (req, res) => {
 exports.forgotPassword = async (req, res) => {
   try {
     let { email } = req.body;
+    if (email != null && typeof email !== 'string') return res.status(400).json({ success: false, message: 'Invalid email' });
     email = email?.trim().toLowerCase();
 
     if (!email) {
@@ -161,7 +169,7 @@ exports.forgotPassword = async (req, res) => {
     const user = await User.findOne({ email });
 
     // ✅ Always same response — prevents email enumeration
-    if (!user) {
+    if (!user || !user.isActive || user.isDeleted || user.loginEnabled === false) {
       return res.json({
         success: true,
         message: 'If that email exists, a reset link has been sent'
@@ -177,19 +185,22 @@ exports.forgotPassword = async (req, res) => {
 
     const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${rawToken}`;
 
-    await sendEmail({
-      to: user.email,
-      subject: 'Password Reset Request',
-      html: `
-        <h2>Password Reset</h2>
-        <p>You requested a password reset. Click the link below:</p>
-        <a href="${resetUrl}" target="_blank">Reset Password</a>
-        <p>This link expires in <strong>15 minutes</strong>.</p>
-        <p>If you didn't request this, ignore this email.</p>
-      `
-    });
-
-    logger.info(`Password reset email sent to: ${email}`);
+    try {
+      await sendEmail({
+        to: user.email,
+        subject: 'Password Reset Request',
+        html: `
+          <h2>Password Reset</h2>
+          <p>You requested a password reset. Click the link below:</p>
+          <a href="${resetUrl}" target="_blank">Reset Password</a>
+          <p>This link expires in <strong>15 minutes</strong>.</p>
+          <p>If you didn't request this, ignore this email.</p>
+        `
+      });
+      logger.info('Password reset email sent');
+    } catch (mailError) {
+      logger.error('Password reset email delivery failed', { error: mailError.message });
+    }
 
     return res.json({
       success: true,
@@ -209,7 +220,7 @@ exports.resetPassword = async (req, res) => {
     const { token } = req.params;
     const { newPassword } = req.body;
 
-    if (!token || !newPassword) {
+    if (!/^[a-f0-9]{64}$/.test(token) || !newPassword) {
       return res.status(400).json({
         success: false,
         message: 'Token and new password are required'
@@ -237,10 +248,14 @@ exports.resetPassword = async (req, res) => {
       });
     }
 
-    user.password = await bcrypt.hash(newPassword, 12);
-    user.resetPasswordToken = undefined;
-    user.resetPasswordExpire = undefined;
-    await user.save();
+    const password = await bcrypt.hash(newPassword, 12);
+    const result = await User.updateOne({
+      _id: user._id, resetPasswordToken: hashedToken, resetPasswordExpire: { $gt: Date.now() }
+    }, {
+      $set: { password }, $inc: { tokenVersion: 1 },
+      $unset: { resetPasswordToken: 1, resetPasswordExpire: 1 }
+    });
+    if (!result.modifiedCount) return res.status(400).json({ success: false, message: 'Invalid or expired reset token' });
 
     logger.info(`Password reset successful for user: ${user._id}`);
 

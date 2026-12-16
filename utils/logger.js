@@ -7,10 +7,11 @@ const logger = createLogger({
     format.errors({ stack: true }),
     format.json()
   ),
-  transports: [
+  silent: process.env.NODE_ENV === 'test',
+  transports: process.env.NODE_ENV === 'test' ? [new transports.Console()] : [
     new transports.Console(),
-    new transports.File({ filename: 'logs/error.log', level: 'error' }),
-    new transports.File({ filename: 'logs/combined.log' })
+    new transports.File({ maxsize: 10485760, maxFiles: 5, filename: 'logs/error.log', level: 'error' }),
+    new transports.File({ maxsize: 10485760, maxFiles: 5, filename: 'logs/combined.log' })
   ]
 });
 

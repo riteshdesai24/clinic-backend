@@ -55,7 +55,15 @@ exports.updateCurrent = async (req, res) => {
           return res.status(400).json({ success: false, message: 'address must be an object' });
         }
         const currentAddress = clinic.address?.toObject?.() || clinic.address || {};
-        clinic.address = { ...currentAddress, ...req.body.address };
+        const nextAddress = { ...currentAddress };
+        for (const subField of ['street', 'city', 'state', 'zip', 'country']) {
+          if (!Object.hasOwn(req.body.address, subField)) continue;
+          if (typeof req.body.address[subField] !== 'string') {
+            return res.status(400).json({ success: false, message: `address.${subField} must be a string` });
+          }
+          nextAddress[subField] = req.body.address[subField].trim();
+        }
+        clinic.address = nextAddress;
       } else {
         if (typeof req.body[field] !== 'string') {
           return res.status(400).json({ success: false, message: `${field} must be a string` });
@@ -88,6 +96,9 @@ exports.updateCurrent = async (req, res) => {
     return res.json({ success: true, message: 'Clinic updated successfully', clinic: await clinicView(clinic) });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ success: false, message: 'Clinic email already exists' });
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: 'Unable to update clinic' });
   }
 };
@@ -98,7 +109,7 @@ exports.deleteCurrent = async (req, res) => {
     if (!clinic) return res.status(404).json({ success: false, message: 'Clinic not found' });
     clinic.isActive = false;
     await clinic.save();
-    await User.updateOne({ _id: clinic.ownerUserId }, { $set: { isActive: false } });
+    await User.updateOne({ _id: clinic.ownerUserId }, { $set: { isActive: false }, $inc: { tokenVersion: 1 } });
     return res.json({ success: true, message: 'Clinic deactivated successfully' });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Unable to deactivate clinic' });

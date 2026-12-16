@@ -1,4 +1,38 @@
+const mongoose = require('mongoose');
 const Plan = require('../models/Plan');
+const logger = require('../utils/logger');
+
+const readPlanFields = (body, creating = false) => {
+  const allowed = ['name', 'price', 'description', 'features', 'durationMonths', 'staffAllowed'];
+  const payload = Object.fromEntries(
+    allowed.filter((field) => Object.hasOwn(body, field)).map((field) => [field, body[field]])
+  );
+  if (creating || Object.hasOwn(payload, 'name')) {
+    if (typeof payload.name !== 'string' || !payload.name.trim()) {
+      return { error: 'Plan name is required' };
+    }
+    payload.name = payload.name.trim().toUpperCase();
+  }
+  if (creating && !Object.hasOwn(payload, 'price')) {
+    return { error: 'Plan price is required' };
+  }
+  if (Object.hasOwn(payload, 'price') && (typeof payload.price !== 'number' || !Number.isInteger(payload.price) || payload.price < 0)) {
+    return { error: 'Plan price must be a non-negative whole number' };
+  }
+  if (Object.hasOwn(payload, 'description') && typeof payload.description !== 'string') {
+    return { error: 'Plan description must be a string' };
+  }
+  if (Object.hasOwn(payload, 'features') && (!Array.isArray(payload.features) || payload.features.some((f) => typeof f !== 'string'))) {
+    return { error: 'Plan features must be an array of strings' };
+  }
+  if (Object.hasOwn(payload, 'durationMonths') && (typeof payload.durationMonths !== 'number' || !Number.isInteger(payload.durationMonths) || payload.durationMonths < 1 || payload.durationMonths > 36)) {
+    return { error: 'Plan duration must be a whole number between 1 and 36' };
+  }
+  if (Object.hasOwn(payload, 'staffAllowed') && typeof payload.staffAllowed !== 'boolean') {
+    return { error: 'staffAllowed must be a boolean' };
+  }
+  return { payload };
+};
 
 /**
  * =====================================================
@@ -7,7 +41,9 @@ const Plan = require('../models/Plan');
  */
 exports.create = async (req, res) => {
   try {
-    const plan = await Plan.create(req.body);
+    const { payload, error } = readPlanFields(req.body, true);
+    if (error) return res.status(400).json({ success: false, message: error });
+    const plan = await Plan.create(payload);
 
     return res.status(201).json({
       success: true,
@@ -15,7 +51,7 @@ exports.create = async (req, res) => {
       data: plan
     });
   } catch (error) {
-    console.error('Create Plan Error:', error);
+    logger.error('Create Plan Error', { error: error.message });
 
     if (error.code === 11000) {
       return res.status(409).json({
@@ -24,7 +60,7 @@ exports.create = async (req, res) => {
       });
     }
 
-    if (error.name === 'ValidationError') {
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
       return res.status(400).json({ success: false, message: error.message });
     }
 
@@ -60,7 +96,7 @@ exports.list = async (req, res) => {
       data: plans
     });
   } catch (error) {
-    console.error('List Plan Error:', error);
+    logger.error('List Plan Error', { error: error.message });
     return res.status(500).json({
       success: false,
       message: 'Internal server error'
@@ -75,6 +111,9 @@ exports.list = async (req, res) => {
  */
 exports.getById = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid plan ID' });
+    }
     const plan = await Plan.findById(req.params.id);
 
     if (!plan) {
@@ -89,7 +128,7 @@ exports.getById = async (req, res) => {
       data: plan
     });
   } catch (error) {
-    console.error('Get Plan Error:', error);
+    logger.error('Get Plan Error', { error: error.message });
     return res.status(500).json({
       success: false,
       message: 'Internal server error'
@@ -104,10 +143,19 @@ exports.getById = async (req, res) => {
  */
 exports.update = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid plan ID' });
+    }
+    const { payload, error } = readPlanFields(req.body, false);
+    if (error) return res.status(400).json({ success: false, message: error });
+    if (!Object.keys(payload).length) {
+      return res.status(400).json({ success: false, message: 'No updatable plan fields provided' });
+    }
+
     const plan = await Plan.findByIdAndUpdate(
       req.params.id,
-      req.body,
-      { new: true, runValidators: true }
+      payload,
+      { returnDocument: 'after', runValidators: true }
     );
 
     if (!plan) {
@@ -123,8 +171,11 @@ exports.update = async (req, res) => {
       data: plan
     });
   } catch (error) {
-    console.error('Update Plan Error:', error);
-    if (error.name === 'ValidationError') {
+    logger.error('Update Plan Error', { error: error.message });
+    if (error.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Plan already exists' });
+    }
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
       return res.status(400).json({ success: false, message: error.message });
     }
     return res.status(500).json({
@@ -141,6 +192,9 @@ exports.update = async (req, res) => {
  */
 exports.remove = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid plan ID' });
+    }
     const plan = await Plan.findByIdAndDelete(req.params.id);
 
     if (!plan) {
@@ -155,7 +209,7 @@ exports.remove = async (req, res) => {
       message: 'Plan deleted successfully'
     });
   } catch (error) {
-    console.error('Delete Plan Error:', error);
+    logger.error('Delete Plan Error', { error: error.message });
     return res.status(500).json({
       success: false,
       message: 'Internal server error'

@@ -20,7 +20,7 @@ const sendEmail = async ({ to, subject, html, attachments = [] }) => {
     attachments
   });
 
-  logger.info(`Email sent to ${to}`);
+  logger.info('Email sent');
 };
 
 module.exports = sendEmail;
