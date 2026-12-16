@@ -393,6 +393,14 @@ exports.update = async (req, res) => {
       return res.status(400).json({ success: false, message: 'profilePic must be a valid HTTP or HTTPS URL' });
     }
 
+    if (Object.hasOwn(safeUpdates, 'staffname')) {
+      if (typeof safeUpdates.staffname !== 'string' || !safeUpdates.staffname.trim()) {
+        await discardProfileUpload(req.file);
+        return res.status(400).json({ success: false, message: 'staffname must be a non-empty string' });
+      }
+      safeUpdates.staffname = safeUpdates.staffname.trim();
+    }
+
     if (Object.hasOwn(safeUpdates, 'registrationNumber')) {
       const value = safeUpdates.registrationNumber;
       if (typeof value !== 'string' || !value.trim()) {

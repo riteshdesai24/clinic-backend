@@ -48,7 +48,11 @@ const attachmentData = (attachment) => ({
 module.exports = (RecordModel, recordType) => {
   const findRecord = (req) => {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) return null;
-    return RecordModel.findOne({ _id: req.params.id, clinicId: req.clinicId });
+    const query = { _id: req.params.id, clinicId: req.clinicId };
+    if ((recordType === 'appointment' || recordType === 'treatment') && req.user.role === 'DOCTOR') {
+      query.doctorId = req.user._id;
+    }
+    return RecordModel.findOne(query);
   };
   const attachmentUrl = (recordId, attachmentId) => {
     const resource = recordType === 'appointment' ? 'appointments'

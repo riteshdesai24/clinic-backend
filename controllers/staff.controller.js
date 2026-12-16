@@ -299,6 +299,19 @@ exports.updateStaff = async (req, res) => {
       safeUpdates.staffname = `${firstName} ${lastName}`.trim();
     }
 
+    if (Object.hasOwn(safeUpdates, 'staffname')) {
+      if (typeof safeUpdates.staffname !== 'string' || !safeUpdates.staffname.trim()) {
+        return res.status(400).json({ success: false, message: 'staffname must be a non-empty string' });
+      }
+      safeUpdates.staffname = safeUpdates.staffname.trim();
+    }
+    if (Object.hasOwn(safeUpdates, 'phone')) {
+      if (typeof safeUpdates.phone !== 'string' || !safeUpdates.phone.trim()) {
+        return res.status(400).json({ success: false, message: 'phone must be a non-empty string' });
+      }
+      safeUpdates.phone = safeUpdates.phone.trim();
+    }
+
     if (Object.hasOwn(safeUpdates, 'email')) {
       if (typeof safeUpdates.email !== 'string') {
         return res.status(400).json({ success: false, message: 'Invalid email format' });

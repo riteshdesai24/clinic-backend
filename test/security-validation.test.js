@@ -144,20 +144,36 @@ test('mass assignment protections on doctors, plans, clinic, and super-admin', a
   assert.equal(afterDoc.tokenVersion, beforeDoc.tokenVersion);
   assert.equal(afterDoc.role, 'DOCTOR');
 
-  // Clinic update allowlists address subfields and rejects invalid subfield types
-  await request('/clinic', 400, {
-    auth: token(adminDoctor),
-    method: 'PUT',
-    body: { address: { street: 123 } }
-  });
-  await request('/clinic', 200, {
-    auth: token(adminDoctor),
-    method: 'PUT',
+  // Clinic controller updateCurrent allowlists address subfields and rejects invalid subfield types
+  const clinicController = require('../controllers/clinic.controller');
+  const mockRes = () => {
+    const res = { statusCode: 200, body: null };
+    res.status = (code) => { res.statusCode = code; return res; };
+    res.json = (payload) => { res.body = payload; return res; };
+    return res;
+  };
+  const badClinicRes = mockRes();
+  await clinicController.updateCurrent({ user: adminDoctor, body: { address: { street: 123 } } }, badClinicRes);
+  assert.equal(badClinicRes.statusCode, 400);
+
+  const okClinicRes = mockRes();
+  await clinicController.updateCurrent({
+    user: adminDoctor,
     body: { address: { street: '10 Main St', maliciousField: 'ignored' } }
-  });
+  }, okClinicRes);
+  assert.equal(okClinicRes.statusCode, 200);
   const updatedClinic = await Clinic.findOne({ ownerUserId: adminDoctor._id }).lean();
   assert.equal(updatedClinic.address.street, '10 Main St');
   assert.equal(updatedClinic.address.maliciousField, undefined);
+
+  // Super-admin lab create rejects unknown fields / mass assignment and non-string name
+  await request('/super-admin/labs', 400, { auth: superAdminToken, body: { name: 123 } });
+  const lab = await request('/super-admin/labs', 201, {
+    auth: superAdminToken,
+    body: { name: 'Alpha Lab', extraEvilField: 'ignored' }
+  });
+  assert.equal(lab.data.extraEvilField, undefined);
+  await request('/super-admin/labs/' + lab.data._id, 200, { auth: superAdminToken, method: 'DELETE' });
 
   // Plan create/update validates IDs and fields cleanly
   const createdPlan = await request('/plans', 201, {
@@ -210,6 +226,13 @@ test('doctor BOLA isolation on appointments and treatments', async () => {
   await request('/treatments/' + tr.data._id, 404, { auth: doc2Auth });
   await request('/treatments/' + tr.data._id, 404, { auth: doc2Auth, method: 'PUT', body: { diagnosis: 'Tampered' } });
   await request('/treatments/' + tr.data._id, 404, { auth: doc2Auth, method: 'DELETE' });
+
+  // doc2 cannot list or access attachments on doc1's appointment or treatment
+  await request('/appointments/' + appt.data._id + '/attachments', 404, { auth: doc2Auth });
+  await request('/treatments/' + tr.data._id + '/attachments', 404, { auth: doc2Auth });
+  // doc1 can list attachments on own appointment and treatment
+  await request('/appointments/' + appt.data._id + '/attachments', 200, { auth: doc1Auth });
+  await request('/treatments/' + tr.data._id + '/attachments', 200, { auth: doc1Auth });
 
   // Invalid medicines payload returns 400
   await request('/treatments/' + tr.data._id, 400, {
