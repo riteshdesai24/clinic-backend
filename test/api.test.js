@@ -12,11 +12,13 @@ Object.assign(process.env, {
   RAZORPAY_KEY_ID: 'test', RAZORPAY_KEY_SECRET: 'test', RAZORPAY_WEBHOOK_SECRET: 'test'
 });
 delete process.env.SUPER_ADMIN_REGISTRATION_KEY;
-delete process.env.TWILIO_ACCOUNT_SID;
 delete process.env.TWILIO_AUTH_TOKEN;
 const emails = [];
 require('nodemailer').createTransport = () => ({ sendMail: async message => emails.push(message) });
+// Invalid optional WhatsApp settings must not prevent startup.
+process.env.TWILIO_ACCOUNT_SID = 'invalid';
 const app = require('../index');
+delete process.env.TWILIO_ACCOUNT_SID;
 const User = require('../models/User');
 const Patient = require('../models/Patient');
 const Payment = require('../models/Payment');

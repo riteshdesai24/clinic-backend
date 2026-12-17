@@ -46,14 +46,10 @@ const periodEnd = (period, start) => {
 //   TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 //   TWILIO_AUTH_TOKEN=your_auth_token
 //   TWILIO_WHATSAPP_FROM=whatsapp:+14155238886   (Twilio sandbox number)
-const twilioClient = twilio(
-  process.env.TWILIO_ACCOUNT_SID,
-  process.env.TWILIO_AUTH_TOKEN
-);
-
 async function sendWhatsApp(to, body) {
   if (!to || !process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN || !process.env.TWILIO_WHATSAPP_FROM) return;
   try {
+    const twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
     // 'to' must be in E.164 format, e.g. "+919876543210"
     await twilioClient.messages.create({
       from: process.env.TWILIO_WHATSAPP_FROM,
