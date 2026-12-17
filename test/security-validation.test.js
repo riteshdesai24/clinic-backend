@@ -343,6 +343,18 @@ test('super-admin middleware rejects purpose-scoped tokens and forgot-password s
   await request('/auth/forgot-password', 200, { body: { email: admin2.email } });
   assert.equal(emails.length, emailCountBefore);
 
+  // Forgot-password for active staff sends valid /#/reset-password/<token> link and completes full login
+  const beforeStaffReset = emails.length;
+  await request('/auth/forgot-password', 200, { body: { email: staff1.email } });
+  assert.equal(emails.length, beforeStaffReset + 1);
+  const resetEmail = emails[emails.length - 1];
+  const resetMatch = resetEmail.html.match(/https:\/\/test\.invalid\/#\/reset-password\/([a-f0-9]{64})/);
+  assert.ok(resetMatch, 'forgot-password email must link to /#/reset-password/<token>');
+  const updatedPassword = 'Reset!Pass456';
+  await request('/auth/reset-password/' + resetMatch[1], 200, { method: 'PUT', body: { newPassword: updatedPassword } });
+  const staffLogin = await request('/auth/login', 200, { body: { email: staff1.email, password: updatedPassword } });
+  assert.ok(staffLogin.token);
+
   // Deactivating profile revokes active token immediately via tokenVersion
   const adToken = token(adminDoctor);
   await request('/profile', 200, { auth: adToken, method: 'DELETE' });

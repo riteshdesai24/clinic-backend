@@ -140,17 +140,27 @@ test('password reset consumes token once and revokes existing sessions', async (
   await request('/patients', 200, { auth: login.token });
 });
 
-test('team onboarding sends only the member a single-use link', async () => {
-  const body = { staffname: 'New Member', email: 'new@example.org', phone: '9988776655' };
-  const created = await request('/staff', 201, { auth: token(owner), body });
-  assert.equal(created.data.password, undefined);
-  assert.equal(created.data.resetPasswordToken, undefined);
-  assert.equal(emails.length, 1);
-  assert.equal(emails[0].to, body.email);
-  const raw = emails[0].html.match(/reset-password\/([a-f0-9]{64})/)[1];
-  const member = await User.findOne({ email: body.email }).select('+resetPasswordToken');
-  assert.equal(member.resetPasswordToken, crypto.createHash('sha256').update(raw).digest('hex'));
-  await request('/auth/reset-password/' + raw, 200, { method: 'PUT', body: { newPassword: password } });
+test('team onboarding sends only the member a single-use hash-route link and allows login after password setup', async () => {
+  const prevFrontendUrl = process.env.FRONTEND_URL;
+  process.env.FRONTEND_URL = 'https://test.invalid/';
+  try {
+    const body = { staffname: 'New Member', email: 'new@example.org', phone: '9988776655' };
+    const created = await request('/staff', 201, { auth: token(owner), body });
+    assert.equal(created.data.password, undefined);
+    assert.equal(created.data.resetPasswordToken, undefined);
+    assert.equal(emails.length, 1);
+    assert.equal(emails[0].to, body.email);
+    const match = emails[0].html.match(/https:\/\/test\.invalid\/#\/reset-password\/([a-f0-9]{64})/);
+    assert.ok(match, 'onboarding email must contain Angular hash link /#/reset-password/<token>');
+    const raw = match[1];
+    const member = await User.findOne({ email: body.email }).select('+resetPasswordToken');
+    assert.equal(member.resetPasswordToken, crypto.createHash('sha256').update(raw).digest('hex'));
+    await request('/auth/reset-password/' + raw, 200, { method: 'PUT', body: { newPassword: password } });
+    const loggedIn = await request('/auth/login', 200, { body: { email: body.email, password } });
+    assert.ok(loggedIn.token);
+  } finally {
+    process.env.FRONTEND_URL = prevFrontendUrl;
+  }
 });
 
 test('patient creation, duplicate protection, update and tenant scope', async () => {

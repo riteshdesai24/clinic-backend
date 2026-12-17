@@ -5,6 +5,7 @@ const Clinic = require('../models/Clinic');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const sendEmail = require('../utils/sendEmail');
+const { buildResetPasswordUrl, escapeHtml } = require('../utils/resetPasswordUrl');
 const validatePassword = require('../utils/validatePassword');
 const clinicApiResponse = require('../utils/clinicApiResponse');
 const logger = require('../utils/logger');
@@ -182,10 +183,11 @@ exports.forgotPassword = async (req, res) => {
     const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
 
     user.resetPasswordToken = hashedToken;
-    user.resetPasswordExpire = Date.now() + 15 * 60 * 1000;
+    user.resetPasswordExpire = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
 
-    const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${rawToken}`;
+    const resetUrl = buildResetPasswordUrl(rawToken);
+    const safeResetUrl = escapeHtml(resetUrl);
 
     try {
       await sendEmail({
@@ -194,7 +196,9 @@ exports.forgotPassword = async (req, res) => {
         html: `
           <h2>Password Reset</h2>
           <p>You requested a password reset. Click the link below:</p>
-          <a href="${resetUrl}" target="_blank">Reset Password</a>
+          <p><a href="${safeResetUrl}" target="_blank" rel="noopener noreferrer">Reset Password</a></p>
+          <p>If the button does not work, copy and paste this link into your browser:</p>
+          <p>${safeResetUrl}</p>
           <p>This link expires in <strong>15 minutes</strong>.</p>
           <p>If you didn't request this, ignore this email.</p>
         `

@@ -92,7 +92,11 @@ exports.createStaff = async (req, res) => {
       ...(role === 'DOCTOR' && { specialization: specialization.trim() })
     });
 
-    invitation.send(newMember.email).catch((err) => {
+    invitation.send(newMember.email, {
+      name: newMember.staffname,
+      clinicName: admin.clinicName,
+      role: newMember.role
+    }).catch((err) => {
       logger.error('Welcome notification failed', { memberId: newMember._id, error: err.message });
     });
 
@@ -102,7 +106,7 @@ exports.createStaff = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: `${role} created successfully. Password setup email queued.`,
+      message: `${role} created successfully. Password setup link sent via email.`,
       data: safeData
     });
 

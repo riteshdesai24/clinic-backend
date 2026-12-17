@@ -40,8 +40,47 @@ const AttendanceSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE'],
+      enum: ['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE', 'ON_LEAVE'],
       default: 'PRESENT',
+    },
+
+    leaveRequestId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'LeaveRequest',
+      default: null,
+    },
+
+    leavePortion: {
+      type: String,
+      enum: ['NONE', 'FULL', 'FIRST_HALF', 'SECOND_HALF'],
+      default: 'NONE',
+    },
+
+    shiftTimezone: {
+      type: String,
+      trim: true,
+      default: 'Asia/Kolkata',
+    },
+
+    isOvernight: {
+      type: Boolean,
+      default: false,
+    },
+
+    missedCheckoutFlag: {
+      type: Boolean,
+      default: false,
+    },
+
+    correctedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+
+    correctedAt: {
+      type: Date,
+      default: null,
     },
 
     note: {
@@ -56,5 +95,6 @@ const AttendanceSchema = new mongoose.Schema(
 
 // One record per staff per day per clinic
 AttendanceSchema.index({ clinicId: 1, staffId: 1, date: 1 }, { unique: true });
+AttendanceSchema.index({ clinicId: 1, date: 1, status: 1 });
 
 module.exports = mongoose.model('Attendance', AttendanceSchema);

@@ -2,6 +2,9 @@ const mongoose = require('mongoose');
 const Attachment = require('../models/Attachment');
 const logger = require('../utils/logger');
 const removeRecordAttachments = require('../utils/removeRecordAttachments');
+const { isClinicAdminRole } = require('../utils/clinicAdminRoles');
+const { getOrCreatePolicy, computeCapabilities } = require('../utils/attendancePolicy');
+const User = require('../models/User');
 const fs = require('fs');
 const path = require('path');
 
@@ -46,11 +49,29 @@ const attachmentData = (attachment) => ({
 });
 
 module.exports = (RecordModel, recordType) => {
-  const findRecord = (req) => {
+  const findRecord = async (req, { ownerOnly = false } = {}) => {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) return null;
     const query = { _id: req.params.id, clinicId: req.clinicId };
     if ((recordType === 'appointment' || recordType === 'treatment') && req.user.role === 'DOCTOR') {
       query.doctorId = req.user._id;
+    }
+    if (recordType === 'leave') {
+      if (ownerOnly) {
+        if (!isClinicAdminRole(req.user.role)) query.staffId = req.user._id;
+        return RecordModel.findOne(query);
+      }
+      const doc = await RecordModel.findOne(query);
+      if (!doc) return null;
+      if (isClinicAdminRole(req.user.role) || String(doc.staffId) === String(req.user._id)) return doc;
+      if (req.user.role === 'DOCTOR') {
+        const policy = await getOrCreatePolicy(req.clinicId);
+        const caps = computeCapabilities(req.user, policy);
+        if (caps.canApproveLeave || caps.canViewTeamAttendance) {
+          const owner = await User.findOne({ _id: doc.staffId, clinicId: req.clinicId }).select('role').lean();
+          if (owner?.role === 'STAFF') return doc;
+        }
+      }
+      return null;
     }
     return RecordModel.findOne(query);
   };
@@ -58,14 +79,15 @@ module.exports = (RecordModel, recordType) => {
     const resource = recordType === 'appointment' ? 'appointments'
       : recordType === 'patient' ? 'patients'
         : recordType === 'doctor' ? 'doctors'
-          : recordType === 'staff' ? 'staff' : 'treatments';
+          : recordType === 'staff' ? 'staff'
+            : recordType === 'leave' ? 'leaves' : 'treatments';
     return `/api/${resource}/${recordId}/attachments/${attachmentId}`;
   };
 
   return {
     upload: async (req, res) => {
       try {
-        const record = await findRecord(req);
+        const record = await findRecord(req, { ownerOnly: true });
         if (!record) {
           await removeUploadedFiles(req.files);
           return res.status(mongoose.Types.ObjectId.isValid(req.params.id) ? 404 : 400).json({
@@ -226,7 +248,7 @@ module.exports = (RecordModel, recordType) => {
 
     remove: async (req, res) => {
       try {
-        const record = await findRecord(req);
+        const record = await findRecord(req, { ownerOnly: true });
         if (!record) {
           return res.status(mongoose.Types.ObjectId.isValid(req.params.id) ? 404 : 400).json({
             success: false,

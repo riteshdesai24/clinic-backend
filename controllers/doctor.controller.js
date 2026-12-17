@@ -129,7 +129,11 @@ exports.create = async (req, res) => {
     });
 
     // ✅ Non-blocking — doctor is created even if email fails
-    invitation.send(doctor.email).catch((emailErr) => {
+    invitation.send(doctor.email, {
+      name: doctor.staffname,
+      clinicName: admin.clinicName,
+      role: doctor.role
+    }).catch((emailErr) => {
       logger.error('Doctor welcome email failed', {
         doctorId: doctor._id,
         error: emailErr.message
@@ -142,7 +146,7 @@ exports.create = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Doctor created successfully. Password setup email queued.',
+      message: 'Doctor created successfully. Password setup link sent via email.',
       data: safeDoctor
     });
 
