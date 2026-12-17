@@ -1,3 +1,4 @@
+const { expireTrial } = require('../utils/trial');
 const { clinicAdminRoles, isClinicAdminRole } = require('../utils/clinicAdminRoles');
 const User = require('../models/User');
 const Clinic = require('../models/Clinic');
@@ -69,10 +70,11 @@ exports.login = async (req, res) => {
     const isClinicAdmin = isClinicAdminRole(user.role);
     if (!isClinicAdmin && user.clinicId) {
       clinicInfo = await User.findById(user.clinicId).select(
-        'clinicName plan planActivatedAt planExpiresAt phone email address1 address2 address3 country countryId state stateId city cityId pincode +logoContentType +logoContent'
+        'clinicName plan planActivatedAt planExpiresAt trialState trialStartedAt phone email address1 address2 address3 country countryId state stateId city cityId pincode +logoContentType +logoContent'
       );
     }
 
+    await expireTrial(isClinicAdmin ? user : clinicInfo);
     const token = generateToken(user);
     logger.info(`User logged in: ${user._id} role: ${user.role}`);
 

@@ -10,6 +10,7 @@ const validatePassword = require('../utils/validatePassword');
 const logger = require('../utils/logger');
 const { adminAuthResponse, safeAdmin } = require('../utils/adminAuthResponse');
 const { isValidAssetUrl, readUserProfileFields } = require('../utils/userProfileFields');
+const { newTrial } = require('../utils/trial');
 const generateToken = require('../utils/generateToken');
 
 const { normalizeAdminPhone, adminPhoneFilter } = require('../utils/adminPhone');
@@ -63,7 +64,7 @@ exports.register = async (req, res) => {
     const user = new User({
       ...clinicDetails,
       firstName, lastName, staffname: `${firstName} ${lastName}`, phone, clinicName, email,
-      password: await bcrypt.hash(password, 12), role: 'ADMIN', profileRole: 'Owner and Doctor', plan: 'FREE',
+      password: await bcrypt.hash(password, 12), role: 'ADMIN', profileRole: 'Owner and Doctor', ...newTrial(email, phone),
       isDoctorListVisible: true, isActive: true
     });
     user.clinicId = user._id;
@@ -78,6 +79,9 @@ exports.register = async (req, res) => {
     }));
   } catch (error) {
     if (error.code === 11000) {
+      if (error.keyPattern?.trialKeys) {
+        return res.status(409).json({ success: false, message: 'Email or phone already registered' });
+      }
       const message = error.keyPattern?.email ? 'Email already exists' : 'Phone number already registered';
       return res.status(409).json({ success: false, message });
     }

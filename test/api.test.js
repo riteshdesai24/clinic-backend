@@ -214,6 +214,14 @@ test('keyed super admin registration, sign in and role separation', async () => 
   }
   const { token: auth } = await request('/super-admin/login', 200, { body });
   await request('/super-admin/clinics', 200, { auth });
+  const trial = await User.create({ role: 'ADMIN', password: 'unused', ...newTrial('manual', 'override') });
+  const changed = await request('/super-admin/clinics/' + trial.id, 200, {
+    auth, method: 'PUT', body: { plan: 'GOLD' }
+  });
+  assert.equal(changed.data.plan, 'GOLD');
+  assert.equal(changed.data.planExpiresAt, undefined);
+  assert.equal(changed.data.trialState, undefined);
+  assert.ok(changed.data.trialStartedAt);
   await request('/patients', 401, { auth });
   await request('/super-admin/clinics', 403, { auth: token(owner) });
 });
@@ -222,4 +230,79 @@ test('password change invalidates the old session', async () => {
   const auth = token(owner);
   await request('/auth/change-password', 200, { auth, body: { oldPassword: password, newPassword: 'Updated!Pass23' } });
   await request('/patients', 401, { auth });
+});
+
+const { newTrial, expireTrial } = require('../utils/trial');
+const activateMembership = require('../utils/activateMembership');
+
+test('one calendar month clamps January 31 to the last day of February', () => {
+  for (const [year, day] of [[2024, 29], [2025, 28]]) {
+    const trial = newTrial('a', 'b', new Date(year, 0, 31, 12));
+    assert.deepEqual(trial.planExpiresAt, new Date(year, 1, day, 12));
+  }
+});
+
+test('concurrent registration grants one trial, persists on login and expires for the clinic', async () => {
+  await User.init();
+  const body = {
+    firstName: 'Test', lastName: 'Owner', clinicName: 'Trial Clinic',
+    email: 'trial@example.org', phone: '+919876540987', password, confirmPassword: password,
+    plan: 'GOLD', trialState: 'EXPIRED'
+  };
+  const register = () => fetch(base + '/admin/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const results = await Promise.all([register(), register()]);
+  assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
+  const result = await results.find(r => r.ok).json();
+  const { membership, token: auth, user } = result;
+  assert.equal(membership.plan, 'PLATINUM');
+  assert.equal(membership.isTrial, true);
+  assert.equal(membership.trialUsed, true);
+  assert.ok(membership.remainingDays >= 28 && membership.remainingDays <= 31);
+  assert.equal(JSON.stringify(result).includes('trialKeys'), false);
+  assert.equal(await Payment.countDocuments({ clinicId: user._id }), 0);
+  const login = await request('/auth/login', 200, { body: { email: body.email, password } });
+  assert.deepEqual(login.membership, membership);
+  const [staff, doctor] = await User.create(['STAFF', 'DOCTOR'].map(role => ({
+    role, clinicId: user._id, password: 'unused'
+  })));
+  assert.deepEqual((await request('/users/me', 200, { auth: token(doctor) })).membership, membership);
+  await User.updateOne({ _id: user._id }, { planExpiresAt: new Date(0) });
+  for (const session of [auth, token(staff), token(doctor)]) {
+    const denied = await request('/patients', 403, { auth: session });
+    assert.equal(denied.code, 'TRIAL_EXPIRED');
+  }
+  await request('/payments/history', 200, { auth });
+  const expired = await request('/users/me', 200, { auth: token(staff) });
+  assert.equal(expired.membership.status, 'EXPIRED');
+  assert.equal(expired.membership.remainingDays, 0);
+  assert.equal(expired.clinic.plan, 'FREE');
+  assert.equal((await request('/users/me', 200, { auth })).user.plan, 'FREE');
+  const payment = await Payment.create({ clinicId: user._id, plan: 'GOLD', amount: 100, orderId: 'after_expiry' });
+  await activateMembership(payment, 'paid');
+  const paid = await request('/users/me', 200, { auth });
+  await request('/patients', 200, { auth });
+  assert.equal(paid.membership.plan, 'GOLD');
+  assert.equal(paid.membership.isTrial, false);
+  assert.equal(paid.membership.trialUsed, true);
+  await User.updateOne({ _id: user._id }, { email: 'changed@example.org', phone: '9876540988' });
+  await request('/admin/register', 409, { body: { ...body, phone: '9876540987', email: 'new@example.org' } });
+});
+
+test('paid PLATINUM survives stale trial expiry and replayed callbacks cannot undo upgrades', async () => {
+  const account = await User.create({ role: 'ADMIN', password: 'unused', ...newTrial('x', 'y') });
+  const buy = (plan, orderId) => Payment.create({ clinicId: account.id, plan, orderId, amount: 100 });
+  const first = await buy('PLATINUM', 'early');
+  await activateMembership(first, 'one');
+  account.planExpiresAt = new Date(0);
+  await expireTrial(account);
+  assert.equal(account.plan, 'PLATINUM');
+  assert.equal(account.trialState, undefined);
+  const second = await buy('SILVER', 'later');
+  await activateMembership(second, 'two', new Date(first.activatedAt.getTime() + 1000));
+  await activateMembership(first, 'one');
+  const current = await User.findById(account.id);
+  assert.equal(current.plan, 'SILVER');
+  assert.deepEqual(current.planExpiresAt, second.expiresAt);
 });

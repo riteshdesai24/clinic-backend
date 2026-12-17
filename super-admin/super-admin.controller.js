@@ -141,7 +141,19 @@ exports.updateClinic = async (req, res) => {
     if (Object.hasOwn(update, 'isActive') && typeof update.isActive !== 'boolean') {
       return res.status(400).json({ success: false, message: 'isActive must be a boolean' });
     }
-    const clinic = await User.findOneAndUpdate({ _id: req.params.id, role: 'ADMIN' }, update, { returnDocument: 'after', runValidators: true }).select('-password -resetPasswordToken -resetPasswordExpire');
+    const filter = { _id: req.params.id, role: 'ADMIN' };
+    const saveClinic = (where, changes) => User.findOneAndUpdate(where, changes, {
+      returnDocument: 'after', runValidators: true
+    }).select('-password -resetPasswordToken -resetPasswordExpire');
+    let clinic;
+    if (update.plan) {
+      // Clear only trial dates. Existing paid memberships retain their billing dates.
+      clinic = await saveClinic({ ...filter, trialState: { $in: ['ACTIVE', 'EXPIRED'] } }, {
+        $set: { ...update, planActivatedAt: new Date() },
+        $unset: { trialState: 1, planExpiresAt: 1 }
+      });
+    }
+    if (!clinic) clinic = await saveClinic(filter, update);
     if (!clinic) return res.status(404).json({ success: false, message: 'Clinic not found' });
     return res.json({ success: true, message: 'Clinic updated successfully', data: clinic });
   } catch (error) { return sendError(res, error); }

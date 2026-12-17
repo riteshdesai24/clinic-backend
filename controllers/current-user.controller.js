@@ -11,7 +11,7 @@ exports.getCurrentUser = async (req, res) => {
       ? user
       : (clinicOwnerId
         ? await User.findById(clinicOwnerId).select(
-          'clinicName plan planActivatedAt planExpiresAt phone email address1 address2 address3 country countryId state stateId city cityId pincode +logoContentType +logoContent'
+          'clinicName plan planActivatedAt planExpiresAt trialState trialStartedAt phone email address1 address2 address3 country countryId state stateId city cityId pincode +logoContentType +logoContent'
         )
         : null);
     const logoOwner = clinicOwnerId

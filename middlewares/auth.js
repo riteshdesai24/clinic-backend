@@ -1,3 +1,4 @@
+const { expireTrial } = require('../utils/trial');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const logger = require('../utils/logger');
@@ -31,6 +32,18 @@ exports.protect = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Account is deactivated' });
     }
 
+    const owner = String(clinicId) === String(user._id)
+      ? user
+      : await User.findById(clinicId).select('plan planActivatedAt planExpiresAt trialState');
+    await expireTrial(owner);
+    // Keep account status and checkout available for renewal, including for staff sessions.
+    const renewal = (req.baseUrl === '/api/payments' ||
+      (req.method === 'GET' && req.baseUrl === '/api/users' && /^\/me\/?$/i.test(req.path)));
+    if (owner?.trialState === 'EXPIRED' && !renewal) {
+      return res.status(403).json({
+        success: false, code: 'TRIAL_EXPIRED', message: 'Your free month has ended.'
+      });
+    }
     req.user = user;
     req.clinicId = String(clinicId);
     next();

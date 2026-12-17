@@ -1,15 +1,7 @@
 const User = require('../models/User');
 const Clinic = require('../models/Clinic');
 
-const addMonths = (date, months) => {
-  const result = new Date(date);
-  const day = result.getDate();
-  result.setDate(1);
-  result.setMonth(result.getMonth() + months);
-  const lastDay = new Date(result.getFullYear(), result.getMonth() + 1, 0).getDate();
-  result.setDate(Math.min(day, lastDay));
-  return result;
-};
+const addMonths = require('./addMonths');
 
 module.exports = async (payment, paymentId, activatedAt = new Date()) => {
   if (payment.status !== 'SUCCESS') {
@@ -31,22 +23,35 @@ module.exports = async (payment, paymentId, activatedAt = new Date()) => {
   }
 
   const user = await User.findOneAndUpdate(
-    { _id: payment.clinicId, role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] } },
+    {
+      _id: payment.clinicId,
+      role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] },
+      $or: [{ trialState: 'ACTIVE' }, { planActivatedAt: null }, { planActivatedAt: { $lte: payment.activatedAt } }]
+    },
     {
       $set: {
         plan: payment.plan,
         planActivatedAt: payment.activatedAt,
         planExpiresAt: payment.expiresAt
-      }
+      },
+      $unset: { trialState: 1 }
     },
     { returnDocument: 'after', runValidators: true }
   );
 
-  if (!user) throw new Error(`Clinic admin not found for payment ${payment.orderId}`);
+  if (!user) {
+    // A delayed callback must never restore an older paid plan.
+    const current = await User.findOne({ _id: payment.clinicId, role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] } });
+    if (current) return { payment, user: current };
+    throw new Error(`Clinic admin not found for payment ${payment.orderId}`);
+  }
 
   // Keep membership in sync for accounts with an existing Clinic document.
   await Clinic.updateOne(
-    { ownerUserId: user._id },
+    {
+      ownerUserId: user._id,
+      $or: [{ planActivatedAt: null }, { planActivatedAt: { $lte: payment.activatedAt } }, { plan: 'FREE' }]
+    },
     {
       $set: {
         plan: payment.plan,

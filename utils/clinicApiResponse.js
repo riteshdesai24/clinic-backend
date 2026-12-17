@@ -1,4 +1,5 @@
 const { withProfileRole } = require('./publicProfileRole');
+const { membership } = require('./trial');
 const PROFILE_FIELDS = ['phone', 'email', 'address1', 'address2', 'address3', 'country', 'countryId', 'state', 'stateId', 'city', 'cityId', 'pincode'];
 
 const toObject = (value) => value?.toObject ? value.toObject() : value || {};
@@ -9,7 +10,7 @@ const dataUrlFor = (user) => user?.logoContent && user?.logoContentType
 
 const safeUserData = (user, logoUrl) => {
   const {
-    password, tokenVersion, resetPasswordToken, resetPasswordExpire, logoContent, logoContentType,
+    trialKeys, trialStartedAt, trialState, password, tokenVersion, resetPasswordToken, resetPasswordExpire, logoContent, logoContentType,
     username, suffix, shortName, nickname, publicDisplayName, telegram,
     ...safeUser
   } = withProfileRole(toObject(user));
@@ -37,6 +38,7 @@ module.exports = ({ user, clinicOwner, logoOwner, token = null, message }) => {
     success: true,
     message,
     token: token || null,
+    membership: membership(clinicOwner),
     clinic: clinicData(clinicOwner, logoOwner),
     user: userData,
     data: userData

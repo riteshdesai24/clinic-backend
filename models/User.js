@@ -126,6 +126,9 @@ const UserSchema = new mongoose.Schema(
 
     planActivatedAt: Date,
     planExpiresAt: Date,
+    trialState: { type: String, enum: ['ACTIVE', 'EXPIRED'] },
+    trialStartedAt: { type: Date, immutable: true },
+    trialKeys: { type: [String], default: undefined, select: false, immutable: true },
 
     isDoctorListVisible: { type: Boolean, default: false },
     isDeleted: { type: Boolean, default: false, index: true },
@@ -203,5 +206,8 @@ UserSchema.index(
   { email: 1 },
   { unique: true, partialFilterExpression: { email: { $type: 'string' } } }
 );
+
+// Keep both original identifiers reserved even after profile changes.
+UserSchema.index({ trialKeys: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('User', UserSchema);
