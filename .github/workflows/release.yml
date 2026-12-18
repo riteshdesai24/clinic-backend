@@ -102,10 +102,16 @@ jobs:
 
       - name: Deploy to Hostinger
         working-directory: ${{ github.workspace }}
+        timeout-minutes: 10
         env:
           HOSTINGER_API_TOKEN: ${{ secrets.HOSTINGER_API_TOKEN }}
           MESSAGE: "${{ github.repository }}@${{ github.sha }} (backend ${{ inputs.backend-ref }}, frontend ${{ inputs.frontend-ref }})"
         run: |
+          # Without a token the CLI would wait for a browser sign-in that never comes.
+          if [ -z "$HOSTINGER_API_TOKEN" ]; then
+            echo "::error::HOSTINGER_API_TOKEN is empty. Add it under Settings > Secrets and variables > Actions > Repository secrets (not Variables, not an Environment) in ${{ github.repository }}."
+            exit 1
+          fi
           hostinger up release \
             --domain "$DOMAIN" \
             --type nodejs --source upload \
