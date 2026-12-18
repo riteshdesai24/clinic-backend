@@ -1,27 +1,28 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const InvoiceItemSchema = new mongoose.Schema({
+const InvoiceItemSchema = new Table({
   description: { type: String, required: true, trim: true },
   quantity: { type: Number, required: true, min: 1 },
   unitPrice: { type: Number, required: true, min: 0 },
   amount: { type: Number, required: true, min: 0 }
 }, { _id: false });
 
-const InvoicePaymentSchema = new mongoose.Schema({
+const InvoicePaymentSchema = new Table({
   amount: { type: Number, required: true, min: 0.01 },
   method: { type: String, enum: ['CASH', 'CARD', 'UPI', 'BANK_TRANSFER', 'ONLINE', 'OTHER'], trim: true, default: 'CASH' },
   reference: { type: String, trim: true },
   paidAt: { type: Date, default: Date.now }
 }, { _id: false });
 
-const InvoiceSchema = new mongoose.Schema({
-  clinicId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+const InvoiceSchema = new Table({
+  enteredBy: { type: Id, immutable: true },
+    owner_id: { type: Id, ref: 'User', required: true, index: true },
   invoiceNumber: { type: String, required: true, unique: true, index: true },
-  appointmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', required: true, index: true },
-  treatmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Treatment' },
+  appointmentId: { type: Id, ref: 'Appointment', required: true, index: true },
+  treatmentId: { type: Id, ref: 'Treatment' },
   treatmentName: { type: String, trim: true },
-  patientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
-  doctorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  patientId: { type: Id, ref: 'Patient', required: true, index: true },
+  doctorId: { type: Id, ref: 'User', required: true, index: true },
   items: { type: [InvoiceItemSchema], required: true, validate: value => value.length > 0 },
   subtotal: { type: Number, required: true, min: 0 },
   discountAmount: { type: Number, default: 0, min: 0 },
@@ -36,11 +37,11 @@ const InvoiceSchema = new mongoose.Schema({
   notes: { type: String, trim: true }
 }, { timestamps: true, optimisticConcurrency: true });
 
-InvoiceSchema.index({ clinicId: 1, issuedAt: -1 });
-InvoiceSchema.index({ clinicId: 1, doctorId: 1, issuedAt: -1 });
+InvoiceSchema.index({ owner_id: 1, issuedAt: -1 });
+InvoiceSchema.index({ owner_id: 1, doctorId: 1, issuedAt: -1 });
 InvoiceSchema.index(
-  { clinicId: 1, appointmentId: 1 },
-  { unique: true, partialFilterExpression: { treatmentId: { $exists: true } } }
+  { owner_id: 1, appointmentId: 1 },
+  { unique: true, when: 'treatmentId IS NOT NULL' }
 );
 
-module.exports = mongoose.model('Invoice', InvoiceSchema);
+module.exports = define('Invoice', InvoiceSchema);

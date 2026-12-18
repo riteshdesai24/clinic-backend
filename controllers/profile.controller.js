@@ -1,26 +1,26 @@
-const { isClinicAdminRole } = require('../utils/clinicAdminRoles');
+const { isClinicFounderRole } = require('../utils/clinicFounderRoles');
 const { readAccessMatrix } = require('../utils/accessMatrix');
 const User = require('../models/User');
 const Clinic = require('../models/Clinic');
-const mongoose = require('mongoose');
-const { Country, State, City } = require('../super-admin/models/LocationMaster');
+const { validId } = require('../db/id');
+const { Country, State, City } = require('../models/LocationMaster');
 const clinicApiResponse = require('../utils/clinicApiResponse');
 const logger = require('../utils/logger');
 const { isValidAssetUrl, readUserProfileFields } = require('../utils/userProfileFields');
-const { normalizeAdminPhone, adminPhoneFilter } = require('../utils/adminPhone');
+const { normalizeFounderPhone, founderPhoneFilter } = require('../utils/founderPhone');
 
 const editableFields = {
-  ADMIN: ['clinicName', 'phone', 'email', 'address', 'address1', 'address2', 'address3', 'country', 'state', 'city', 'pincode'],
-  ADMIN_DOCTOR: ['clinicName', 'phone', 'email', 'address', 'address1', 'address2', 'address3', 'country', 'state', 'city', 'pincode', 'staffname', 'specialization'],
-  STAFF: ['staffname', 'phone', 'email'],
-  DOCTOR: ['staffname', 'phone', 'email', 'specialization']
+  Owner: ['clinicName', 'phone', 'email', 'address', 'address1', 'address2', 'address3', 'country', 'state', 'city', 'pincode'],
+  'Owner and Doctor': ['clinicName', 'phone', 'email', 'address', 'address1', 'address2', 'address3', 'country', 'state', 'city', 'pincode', 'staffname', 'specialization'],
+  Staff: ['staffname', 'phone', 'email'],
+  Doctor: ['staffname', 'phone', 'email', 'specialization']
 };
 
 const hasLocationId = (body) => ['countryId', 'stateId', 'cityId'].some((field) => Object.hasOwn(body, field));
 
 const parseLocationId = (body, field) => {
   if (!Object.hasOwn(body, field) || body[field] === null || body[field] === '') return null;
-  if (typeof body[field] !== 'string' || !mongoose.isValidObjectId(body[field])) {
+  if (typeof body[field] !== 'string' || !validId(body[field])) {
     throw new Error(`${field} must be a valid location autocomplete ID`);
   }
   return body[field];
@@ -73,10 +73,10 @@ const resolveLocationIds = async (body) => {
 // into the User record created by registration. Profile reads and future writes then
 // use the same record as registration.
 const migrateLegacyClinicProfile = async (user) => {
-  if (!isClinicAdminRole(user.role)) return;
-  let legacyClinic = await Clinic.collection.findOne({ ownerUserId: user._id });
+  if (!isClinicFounderRole(user.role)) return;
+  let legacyClinic = await Clinic.findOne({ ownerUserId: user._id });
   if (!legacyClinic) {
-    const byEmail = await Clinic.collection.findOne({ email: user.email });
+    const byEmail = await Clinic.findOne({ email: user.email });
     if (!byEmail?.ownerUserId || String(byEmail.ownerUserId) === String(user._id)) legacyClinic = byEmail;
   }
   if (!legacyClinic) return;
@@ -108,12 +108,12 @@ const migrateLegacyClinicProfile = async (user) => {
 
 exports.getCurrent = async (req, res) => {
   try {
-    const isClinicAdmin = isClinicAdminRole(req.user.role);
-    const logoOwnerId = isClinicAdmin ? req.user._id : req.clinicId;
-    let clinicOwner = isClinicAdmin ? req.user : await User.findById(logoOwnerId);
-    if (isClinicAdmin) await migrateLegacyClinicProfile(req.user);
+    const isClinicFounder = isClinicFounderRole(req.user.role);
+    const logoOwnerId = isClinicFounder ? req.user._id : req.owner_id;
+    let clinicOwner = isClinicFounder ? req.user : await User.findById(logoOwnerId);
+    if (isClinicFounder) await migrateLegacyClinicProfile(req.user);
     else if (clinicOwner) await migrateLegacyClinicProfile(clinicOwner);
-    if (isClinicAdmin) clinicOwner = req.user;
+    if (isClinicFounder) clinicOwner = req.user;
     const logoOwner = await User.findById(logoOwnerId).select('+logoContentType +logoContent');
     return res.json(clinicApiResponse({ user: req.user, clinicOwner, logoOwner, message: 'Profile loaded successfully' }));
   } catch (err) {
@@ -124,14 +124,14 @@ exports.getCurrent = async (req, res) => {
 
 exports.updateCurrent = async (req, res) => {
   try {
-    const isClinicAdmin = isClinicAdminRole(req.user.role);
+    const isClinicFounder = isClinicFounderRole(req.user.role);
     const { clinicLogo } = req.body;
     const hasDataUriLogo = typeof clinicLogo === 'string' && /^data:/i.test(clinicLogo.trim());
-    if (isClinicAdmin && (req.file || hasDataUriLogo)) {
-      return res.status(410).json({ success: false, message: 'Admin media must be updated through PUT /api/admin/:id so only asset URLs are stored' });
+    if (isClinicFounder && (req.file || hasDataUriLogo)) {
+      return res.status(410).json({ success: false, message: 'Founder media must be updated through PUT /api/founder/:id so only asset URLs are stored' });
     }
-    if (!isClinicAdmin && (req.file || (clinicLogo !== undefined && clinicLogo !== ''))) {
-      return res.status(403).json({ success: false, message: 'Only clinic admins can update the clinic logo' });
+    if (!isClinicFounder && (req.file || (clinicLogo !== undefined && clinicLogo !== ''))) {
+      return res.status(403).json({ success: false, message: 'Only clinic founders can update the clinic logo' });
     }
 
     const access = readAccessMatrix(req);
@@ -149,7 +149,7 @@ exports.updateCurrent = async (req, res) => {
       updates[field] = req.body[field].trim();
     }
 
-    if (isClinicAdmin) {
+    if (isClinicFounder) {
       try {
         Object.assign(updates, readUserProfileFields(req.body));
       } catch (error) {
@@ -169,16 +169,16 @@ exports.updateCurrent = async (req, res) => {
       }
     }
 
-    if (isClinicAdmin && updates.phone !== undefined) {
-      const phone = normalizeAdminPhone(updates.phone);
+    if (isClinicFounder && updates.phone !== undefined) {
+      const phone = normalizeFounderPhone(updates.phone);
       if (!phone) return res.status(400).json({ success: false, message: 'phone must contain 10 digits' });
-      if (await User.exists({ ...adminPhoneFilter(phone), _id: { $ne: req.user._id } })) {
+      if (await User.exists({ ...founderPhoneFilter(phone), _id: { NE: req.user._id } })) {
         return res.status(409).json({ success: false, message: 'Phone number already registered' });
       }
       updates.phone = phone;
     }
 
-    if (isClinicAdmin && hasLocationId(req.body)) {
+    if (isClinicFounder && hasLocationId(req.body)) {
       try {
         Object.assign(updates, await resolveLocationIds(req.body));
       } catch (error) {
@@ -204,20 +204,20 @@ exports.updateCurrent = async (req, res) => {
 
       const existingUser = await User.exists({
         email: updates.email,
-        _id: { $ne: req.user._id }
+        _id: { NE: req.user._id }
       });
       if (existingUser) {
         return res.status(409).json({ success: false, message: 'Email already exists' });
       }
     }
 
-    if (isClinicAdmin) await migrateLegacyClinicProfile(req.user);
+    if (isClinicFounder) await migrateLegacyClinicProfile(req.user);
     req.user.set(updates);
     await req.user.save();
 
-    const logoOwnerId = isClinicAdmin ? req.user._id : req.clinicId;
-    let clinicOwner = isClinicAdmin ? req.user : await User.findById(logoOwnerId);
-    if (isClinicAdmin) clinicOwner = req.user;
+    const logoOwnerId = isClinicFounder ? req.user._id : req.owner_id;
+    let clinicOwner = isClinicFounder ? req.user : await User.findById(logoOwnerId);
+    if (isClinicFounder) clinicOwner = req.user;
     const logoOwner = await User.findById(logoOwnerId).select('+logoContentType +logoContent');
     return res.json(clinicApiResponse({ user: req.user, clinicOwner, logoOwner, message: 'Profile updated successfully' }));
   } catch (err) {
@@ -252,15 +252,15 @@ exports.deactivateCurrent = async (req, res) => {
 };
 
 exports.updateLogo = async (req, res) => {
-  return res.status(410).json({ success: false, message: 'Admin media must be updated through PUT /api/admin/:id' });
+  return res.status(410).json({ success: false, message: 'Founder media must be updated through PUT /api/founder/:id' });
 };
 
 exports.getLogo = async (req, res) => {
   try {
-    const isClinicAdmin = isClinicAdminRole(req.user.role);
-    const logoOwnerId = isClinicAdmin ? req.user._id : req.clinicId;
-    const adminUser = isClinicAdmin ? req.user : await User.findById(logoOwnerId);
-    if (adminUser) await migrateLegacyClinicProfile(adminUser);
+    const isClinicFounder = isClinicFounderRole(req.user.role);
+    const logoOwnerId = isClinicFounder ? req.user._id : req.owner_id;
+    const founderUser = isClinicFounder ? req.user : await User.findById(logoOwnerId);
+    if (founderUser) await migrateLegacyClinicProfile(founderUser);
     const user = await User.findById(logoOwnerId).select('+logoContentType +logoContent');
     if (!user?.logoContent) {
       return res.status(404).json({ success: false, message: 'Logo not found' });
@@ -282,7 +282,7 @@ exports.deleteLogo = async (req, res) => {
     await migrateLegacyClinicProfile(req.user);
     await User.updateOne(
       { _id: req.user._id },
-      { $unset: { logoContentType: 1, logoContent: 1, logoUpdatedAt: 1 } }
+      { CLEAR: { logoContentType: 1, logoContent: 1, logoUpdatedAt: 1 } }
     );
     return res.json({ success: true, message: 'Logo deleted successfully' });
   } catch (err) {

@@ -12,7 +12,6 @@ const createAuthLimiter = () => rateLimit({
 });
 
 exports.authLimiter = createAuthLimiter();
-exports.superAdminLimiter = createAuthLimiter();
 exports.passwordLimiter = createAuthLimiter();
 
 exports.forgotPasswordLimiter = rateLimit({

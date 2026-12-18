@@ -7,7 +7,7 @@ const { protect, allowRoles } = require('../middlewares/auth');
 
 const attachments = createAttachmentController(LeaveRequest, 'leave');
 
-router.use(protect, allowRoles('ADMIN', 'ADMIN_DOCTOR', 'DOCTOR', 'STAFF'));
+router.use(protect, allowRoles('Owner', 'Owner and Doctor', 'Doctor', 'Staff'));
 
 router.post('/', controller.applyLeave);
 router.get('/me', controller.getMyLeaves);

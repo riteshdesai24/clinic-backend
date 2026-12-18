@@ -1,20 +1,6 @@
-const r = require('express').Router();
-const c = require('../controllers/plan.controller');
-const { protect } = require('../super-admin/super-admin.middleware');
-
-// Create plan
-r.post('/', protect, c.create);
-
-// List plans
-r.get('/', c.list);
-
-// Plan detail
-r.get('/:id', c.getById);
-
-// Update plan
-r.put('/:id', protect, c.update);
-
-// Delete plan
-r.delete('/:id', protect, c.remove);
-
-module.exports = r;
+const router = require('express').Router();
+const plans = require('../controllers/plan.controller');
+// The shared price catalog is read-only from clinic sessions.
+router.get('/', plans.list);
+router.get('/:id', plans.getById);
+module.exports = router;

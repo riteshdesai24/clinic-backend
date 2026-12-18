@@ -3,7 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 
-const uploadDirectory = path.resolve(process.env.ADMIN_UPLOAD_DIR || path.join(__dirname, '..', 'uploads', 'admin'));
+const uploadDirectory = path.resolve(process.env.FOUNDER_UPLOAD_DIR || path.join(__dirname, '..', 'uploads', 'founder'));
 fs.mkdirSync(uploadDirectory, { recursive: true });
 
 const extensionByMime = {

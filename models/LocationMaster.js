@@ -1,28 +1,28 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const countrySchema = new mongoose.Schema({
+const countrySchema = new Table({
   name: { type: String, required: true, trim: true },
   code: { type: String, trim: true, uppercase: true, unique: true, sparse: true },
   isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 countrySchema.index({ name: 1 }, { unique: true });
 
-const stateSchema = new mongoose.Schema({
+const stateSchema = new Table({
   name: { type: String, required: true, trim: true },
-  country: { type: mongoose.Schema.Types.ObjectId, ref: 'Country', required: true },
+  country: { type: Id, ref: 'Country', required: true },
   isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 stateSchema.index({ name: 1, country: 1 }, { unique: true });
 
-const citySchema = new mongoose.Schema({
+const citySchema = new Table({
   name: { type: String, required: true, trim: true },
-  state: { type: mongoose.Schema.Types.ObjectId, ref: 'State', required: true },
+  state: { type: Id, ref: 'State', required: true },
   isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 citySchema.index({ name: 1, state: 1 }, { unique: true });
 
 module.exports = {
-  Country: mongoose.models.Country || mongoose.model('Country', countrySchema),
-  State: mongoose.models.State || mongoose.model('State', stateSchema),
-  City: mongoose.models.City || mongoose.model('City', citySchema)
+  Country: define('Country', countrySchema),
+  State: define('State', stateSchema),
+  City: define('City', citySchema)
 };

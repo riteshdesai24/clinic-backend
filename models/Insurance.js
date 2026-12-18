@@ -1,9 +1,9 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const insuranceSchema = new mongoose.Schema(
+const insuranceSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       index: true
@@ -33,7 +33,7 @@ const insuranceSchema = new mongoose.Schema(
       trim: true
     },
     patientId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'Patient'
     },
     coverageType: {
@@ -89,8 +89,8 @@ const insuranceSchema = new mongoose.Schema(
 );
 
 insuranceSchema.index(
-  { clinicId: 1, insurancePolicy: 1 },
-  { unique: true, partialFilterExpression: { insurancePolicy: { $type: 'string' } } }
+  { owner_id: 1, insurancePolicy: 1 },
+  { unique: true }
 );
 
-module.exports = mongoose.model('Insurance', insuranceSchema);
+module.exports = define('Insurance', insuranceSchema);

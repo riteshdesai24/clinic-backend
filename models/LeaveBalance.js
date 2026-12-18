@@ -1,6 +1,6 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const BalanceBucketsSchema = (defaultVal = 0) => new mongoose.Schema(
+const BalanceBucketsSchema = (defaultVal = 0) => new Table(
   {
     CASUAL: { type: Number, min: 0, default: defaultVal },
     SICK: { type: Number, min: 0, default: defaultVal },
@@ -11,16 +11,16 @@ const BalanceBucketsSchema = (defaultVal = 0) => new mongoose.Schema(
   { _id: false }
 );
 
-const LeaveBalanceSchema = new mongoose.Schema(
+const LeaveBalanceSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       index: true,
     },
     staffId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       required: true,
       index: true,
@@ -47,6 +47,6 @@ const LeaveBalanceSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-LeaveBalanceSchema.index({ clinicId: 1, staffId: 1, year: 1 }, { unique: true });
+LeaveBalanceSchema.index({ owner_id: 1, staffId: 1, year: 1 }, { unique: true });
 
-module.exports = mongoose.model('LeaveBalance', LeaveBalanceSchema);
+module.exports = define('LeaveBalance', LeaveBalanceSchema);

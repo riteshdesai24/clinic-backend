@@ -1,8 +1,9 @@
+const reports = require('../db/reports');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 const TreatmentType = require('../models/TreatmentType');
 const Treatment = require('../models/Treatment');
 const TreatmentCategory = require('../models/TreatmentCategory');
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const logger = require('../utils/logger');
 
 const normalizeStatus = (status) => {
@@ -13,7 +14,7 @@ const normalizeStatus = (status) => {
   return null;
 };
 
-async function readTreatment(body, clinicId, creating = false) {
+async function readTreatment(body, owner_id, creating = false) {
   const fields = [
     'name', 'description', 'duration', 'price', 'status', 'treatmentCategoryId',
     'codeType', 'code', 'perUnit', 'taxRate', 'usualSittings', 'treatmentCode',
@@ -31,7 +32,7 @@ async function readTreatment(body, clinicId, creating = false) {
 
   if (creating || Object.hasOwn(data, 'treatmentCategoryId')) {
     const id = data.treatmentCategoryId;
-    if (typeof id !== 'string' || !mongoose.isValidObjectId(id) || !await TreatmentCategory.exists({ _id: id, clinicId })) {
+    if (typeof id !== 'string' || !validId(id) || !await TreatmentCategory.exists({ _id: id, owner_id })) {
       return { error: 'Select a treatment category from this clinic.' };
     }
   }
@@ -61,16 +62,16 @@ async function readTreatment(body, clinicId, creating = false) {
 
 exports.create = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const { data, error } = await readTreatment(req.body, clinicId, true);
+    const owner_id = req.owner_id;
+    const { data, error } = await readTreatment(req.body, owner_id, true);
     if (error) return res.status(400).json({ success: false, message: error });
-    const fields = { ...data, clinicId, workbookDetails: req.treatmentImportDetails };
+    const fields = { ...data, enteredBy: req.user._id, owner_id, workbookDetails: req.treatmentImportDetails };
     let treatmentMaster;
     if (req.isTreatmentWorkbookImport) {
-      const identity = { clinicId, treatmentCategoryId: data.treatmentCategoryId, name: data.name };
+      const identity = { owner_id, treatmentCategoryId: data.treatmentCategoryId, name: data.name };
       const now = new Date();
       const result = await TreatmentType.findOneAndUpdate(identity, {
-        $setOnInsert: { ...fields, createdAt: now, updatedAt: now }
+        ON_INSERT: { ...fields, createdAt: now, updatedAt: now }
       }, {
         upsert: true, returnDocument: 'after', runValidators: true, includeResultMetadata: true,
         collation: { locale: 'en', strength: 2 }, timestamps: false
@@ -121,44 +122,31 @@ exports.getAll = async (req, res) => {
     const pageLimit = Math.min(Math.max(parseInt(limit) || 10, 1), 100);
 
     // ✅ Always scoped to clinic
-    const clinicId = req.clinicId;
-    const query = { $or: [{ clinicId }, { clinicId: null }] };
+    const owner_id = req.owner_id;
+    const query = { OR: [{ owner_id }, { owner_id: null }] };
 
     if (status) {
       query.status = normalizeStatus(status);
       if (!query.status) return res.status(400).json({ success: false, message: 'Invalid status value' });
     }
     if (treatmentCategoryId !== undefined) {
-      if (typeof treatmentCategoryId !== 'string' || !mongoose.isValidObjectId(treatmentCategoryId)) {
+      if (typeof treatmentCategoryId !== 'string' || !validId(treatmentCategoryId)) {
         return res.status(400).json({ success: false, message: 'Invalid treatment category ID' });
       }
       query.treatmentCategoryId = treatmentCategoryId;
     }
 
     const { term, regex } = parseAutocompleteQuery({ search });
-    if (term) query.$and = [{ $or: [{ name: regex }, { description: regex }, { code: regex }, { treatmentCode: regex }] }];
+    if (term) query.AND = [{ OR: [{ name: regex }, { description: regex }, { code: regex }, { treatmentCode: regex }] }];
 
     const offset = (pageNum - 1) * pageLimit;
     const direction = sortDirection === 'desc' ? -1 : 1;
     const find = TreatmentType.find(query);
     const sort = sortBy === 'name' ? { name: direction, _id: direction } : { createdAt: -1, _id: -1 };
     const pageQuery = sortBy === 'category'
-      ? TreatmentType.aggregate([
-        { $match: find.cast(TreatmentType) },
-        { $lookup: {
-          from: TreatmentCategory.collection.name,
-          localField: 'treatmentCategoryId',
-          foreignField: '_id',
-          pipeline: [{ $match: { clinicId: new mongoose.Types.ObjectId(String(clinicId)) } }, { $project: { name: 1 } }],
-          as: '_category'
-        } },
-        { $sort: { '_category.name': direction, name: 1, _id: 1 } },
-        { $skip: offset },
-        { $limit: pageLimit },
-        { $unset: '_category' }
-      ]).collation({ locale: 'en', strength: 2 })
+      ? reports.byCategory(query,owner_id,direction,offset,pageLimit)
       : find.sort(sort).skip(offset).limit(pageLimit);
-    const [data, count] = await Promise.all([pageQuery, TreatmentType.countDocuments(query)]);
+    const [data, count] = await Promise.all([pageQuery, TreatmentType.count(query)]);
 
     return res.json({
       success: true,
@@ -181,13 +169,13 @@ exports.getById = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
     const treatmentMaster = await TreatmentType.findOne({
       _id: id,
-      $or: [{ clinicId: req.clinicId }, { clinicId: null }]
+      OR: [{ owner_id: req.owner_id }, { owner_id: null }]
     });
 
     if (!treatmentMaster) {
@@ -208,18 +196,18 @@ exports.update = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
-    const { data: safeUpdates, error } = await readTreatment(req.body, req.clinicId);
+    const { data: safeUpdates, error } = await readTreatment(req.body, req.owner_id);
     if (error) return res.status(400).json({ success: false, message: error });
     if (!Object.keys(safeUpdates).length) {
       return res.status(400).json({ success: false, message: 'No updatable treatment fields provided' });
     }
 
     const treatmentMaster = await TreatmentType.findOneAndUpdate(
-      { _id: id, clinicId: req.clinicId },
+      { _id: id, owner_id: req.owner_id },
       safeUpdates,
       { returnDocument: 'after', runValidators: true }
     );
@@ -254,13 +242,13 @@ exports.remove = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
     const inUse = await Treatment.exists({
-      clinicId: req.clinicId,
-      $or: [{ treatmentMasterId: id }, { 'treatments.treatmentMasterId': id }]
+      owner_id: req.owner_id,
+      OR: [{ treatmentMasterId: id }, { 'treatments.treatmentMasterId': id }]
     });
     if (inUse) {
       return res.status(409).json({ success: false, message: 'This treatment master is used by a patient treatment.' });
@@ -268,7 +256,7 @@ exports.remove = async (req, res) => {
 
     const treatmentMaster = await TreatmentType.findOneAndDelete({
       _id: id,
-      clinicId: req.clinicId // ✅ clinic-scoped
+      owner_id: req.owner_id // ✅ clinic-scoped
     });
 
     if (!treatmentMaster) {

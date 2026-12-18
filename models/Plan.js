@@ -1,6 +1,6 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const planSchema = new mongoose.Schema(
+const planSchema = new Table(
   {
     name: {
       type: String,
@@ -46,4 +46,4 @@ const planSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-module.exports = mongoose.model('Plan', planSchema);
+module.exports = define('Plan', planSchema);

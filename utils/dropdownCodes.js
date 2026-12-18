@@ -1,5 +1,4 @@
 const labels = {
-  profileRole: { OW: 'Owner', OD: 'Owner and Doctor', DR: 'Doctor', ST: 'Staff' },
   title: { DR: 'Dr', MR: 'Mr', M3: 'Ms', M2: 'Mrs', MX: 'Mx' },
   gender: { MA: 'Male', FE: 'Female', TR: 'Transgender', OT: 'Other', NS: 'Prefer not to say' },
   accessScope: { IN: 'inherit', NO: 'none', SD: 'sameDay', AD: 'anyDay' },

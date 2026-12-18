@@ -1,7 +1,8 @@
+const reports = require('../db/reports');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 const { decodeDropdownCode } = require('../utils/dropdownCodes');
-const { isClinicAdminRole } = require('../utils/clinicAdminRoles');
-const mongoose = require('mongoose');
+const { isClinicFounderRole } = require('../utils/clinicFounderRoles');
+const { validId } = require('../db/id');
 const Invoice = require('../models/Invoice');
 const Appointment = require('../models/Appointment');
 const Treatment = require('../models/Treatment');
@@ -54,7 +55,7 @@ const generateInvoicePdf = invoice => new Promise((resolve, reject) => {
   const contentWidth = right - left;
   const patient = invoice.patientId;
   const doctor = invoice.doctorId;
-  const clinic = invoice.clinicId;
+  const clinic = invoice.owner_id;
   const patientName = patient?.name || [patient?.firstName, patient?.lastName].filter(Boolean).join(' ') || 'Patient';
   const patientAddress = [
     patient?.address1,
@@ -223,12 +224,12 @@ const generateInvoicePdf = invoice => new Promise((resolve, reject) => {
 });
 
 const getInvoiceForUser = (id, req) => {
-  const query = { _id: id, clinicId: req.clinicId };
-  if (req.user.role === 'DOCTOR') query.doctorId = req.user._id;
+  const query = { _id: id, owner_id: req.owner_id };
+  if (req.user.role === 'Doctor') query.doctorId = req.user._id;
   return Invoice.findOne(query)
-    .populate('patientId', 'title firstName middleName lastName suffix email phone whatsappNumber address1 address2 city state pincode')
-    .populate('doctorId', 'staffname email')
-    .populate({ path: 'clinicId', select: 'clinicName staffname email phone address +logoContent +logoContentType' });
+    .include('patientId', 'title firstName middleName lastName suffix email phone whatsappNumber address1 address2 city state pincode')
+    .include('doctorId', 'staffname email')
+    .include({ path: 'owner_id', select: 'clinicName staffname email phone address +logoContent +logoContentType' });
 };
 
 const sendInvoicePdf = async (res, invoice, disposition = 'inline') => {
@@ -246,7 +247,7 @@ const sendInvoicePdf = async (res, invoice, disposition = 'inline') => {
 exports.viewPdf = async (req, res) => {
   try {
     const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ success: false, message: 'Invalid invoice ID' });
+    if (!validId(id)) return res.status(400).json({ success: false, message: 'Invalid invoice ID' });
     const invoice = await getInvoiceForUser(id, req);
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
     return await sendInvoicePdf(res, invoice);
@@ -258,7 +259,7 @@ exports.viewPdf = async (req, res) => {
 
 exports.publicPdf = async (req, res) => {
   const { id } = req.params;
-  if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ success: false, message: 'Invalid invoice ID' });
+  if (!validId(id)) return res.status(400).json({ success: false, message: 'Invalid invoice ID' });
   if (typeof req.query.token !== 'string' || !req.query.token) {
     return res.status(401).json({ success: false, message: 'Invoice PDF link is invalid or expired' });
   }
@@ -269,15 +270,15 @@ exports.publicPdf = async (req, res) => {
   } catch (error) {
     return res.status(401).json({ success: false, message: 'Invoice PDF link is invalid or expired' });
   }
-  if (payload.purpose !== 'invoice-whatsapp' || payload.invoiceId !== id) {
+  if (!validId(payload.owner_id) || payload.purpose !== 'invoice-whatsapp' || payload.invoiceId !== id) {
     return res.status(401).json({ success: false, message: 'Invoice PDF link is invalid or expired' });
   }
 
   try {
-    const invoice = await Invoice.findById(id)
-      .populate('patientId', 'title firstName middleName lastName suffix email phone whatsappNumber address1 address2 city state pincode')
-      .populate('doctorId', 'staffname email')
-      .populate({ path: 'clinicId', select: 'clinicName staffname email phone address +logoContent +logoContentType' });
+    const invoice = await Invoice.findOne({_id:id,owner_id:payload.owner_id})
+      .include('patientId', 'title firstName middleName lastName suffix email phone whatsappNumber address1 address2 city state pincode')
+      .include('doctorId', 'staffname email')
+      .include({ path: 'owner_id', select: 'clinicName staffname email phone address +logoContent +logoContentType' });
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
     return await sendInvoicePdf(res, invoice, 'attachment');
   } catch (error) {
@@ -289,7 +290,7 @@ exports.publicPdf = async (req, res) => {
 exports.send = async (req, res) => {
   try {
     const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ success: false, message: 'Invalid invoice ID' });
+    if (!validId(id)) return res.status(400).json({ success: false, message: 'Invalid invoice ID' });
     const invoice = await getInvoiceForUser(id, req);
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
     if (invoice.status === 'VOID') return res.status(409).json({ success: false, message: 'Cannot send a void invoice' });
@@ -305,7 +306,7 @@ exports.send = async (req, res) => {
       contentType: 'application/pdf'
     };
     const patientName = invoice.patientId.name || 'Patient';
-    const clinicName = invoice.clinicId?.clinicName || 'Clinic';
+    const clinicName = invoice.owner_id?.clinicName || 'Clinic';
     const emailHtml = `
       <p>Hello ${escapeHtml(patientName)},</p>
       <p>Please find attached invoice <strong>${escapeHtml(invoice.invoiceNumber)}</strong> from ${escapeHtml(clinicName)}.</p>
@@ -342,7 +343,7 @@ exports.send = async (req, res) => {
         throw new Error('API_BASE_URL must be a valid HTTP(S) URL without credentials');
       }
       const token = jwt.sign(
-        { purpose: 'invoice-whatsapp', invoiceId: invoice.id },
+        { purpose: 'invoice-whatsapp', invoiceId: invoice.id, owner_id:req.owner_id },
         process.env.JWT_SECRET,
         { expiresIn: '30m' }
       );
@@ -388,20 +389,20 @@ exports.create = async (req, res) => {
       && Number(req.body.discountAmount) !== Number(req.body.discount)) {
       return res.status(400).json({ success: false, message: 'Provide either discountAmount or discount, not conflicting values' });
     }
-    if (!mongoose.Types.ObjectId.isValid(appointmentId) || !Array.isArray(items) || items.length > 50) {
+    if (!validId(appointmentId) || !Array.isArray(items) || items.length > 50) {
       return res.status(400).json({ success: false, message: 'A valid appointmentId and at most 50 additional items are required' });
     }
-    const appointment = await Appointment.findOne({ _id: appointmentId, clinicId: req.clinicId })
-      .populate('patientId', 'title firstName middleName lastName suffix phone email')
-      .populate('doctorId', 'staffname');
+    const appointment = await Appointment.findOne({ _id: appointmentId, owner_id: req.owner_id })
+      .include('patientId', 'title firstName middleName lastName suffix phone email')
+      .include('doctorId', 'staffname');
     if (!appointment) return res.status(404).json({ success: false, message: 'Appointment not found in this clinic' });
     if (appointment.status === 'CANCELLED') return res.status(409).json({ success: false, message: 'Cannot invoice a cancelled appointment' });
     const appointmentDoctorId = appointment.doctorId?._id || appointment.doctorId;
     const appointmentPatientId = appointment.patientId?._id || appointment.patientId;
-    if (!mongoose.Types.ObjectId.isValid(appointmentDoctorId) || !mongoose.Types.ObjectId.isValid(appointmentPatientId)) {
+    if (!validId(appointmentDoctorId) || !validId(appointmentPatientId)) {
       return res.status(409).json({ success: false, message: 'Appointment has an invalid patient or doctor reference' });
     }
-    if (req.user.role === 'DOCTOR' && String(appointmentDoctorId) !== String(req.user._id)) {
+    if (req.user.role === 'Doctor' && String(appointmentDoctorId) !== String(req.user._id)) {
       return res.status(403).json({ success: false, message: 'You can only invoice your own appointments' });
     }
 
@@ -411,17 +412,17 @@ exports.create = async (req, res) => {
     const treatment = await Treatment.findOne({
       _id: appointment.treatmentId,
       appointmentId: appointment._id,
-      clinicId: req.clinicId
+      owner_id: req.owner_id
     })
-      .populate('treatmentMasterId', 'name price')
-      .populate('treatments.treatmentMasterId', 'name price');
+      .include('treatmentMasterId', 'name price')
+      .include('treatments.treatmentMasterId', 'name price');
     if (!treatment) return res.status(409).json({ success: false, message: 'The appointment treatment record is missing or invalid' });
 
-    const existingInvoice = await Invoice.findOne({ clinicId: req.clinicId, appointmentId: appointment._id });
+    const existingInvoice = await Invoice.findOne({ owner_id: req.owner_id, appointmentId: appointment._id });
     if (existingInvoice) return res.status(409).json({ success: false, message: 'An invoice already exists for this appointment', data: existingInvoice });
 
-    const patient = await Patient.findOne({ _id: appointmentPatientId, clinicId: req.clinicId });
-    const doctor = await User.findOne({ _id: appointmentDoctorId, clinicId: req.clinicId, role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } });
+    const patient = await Patient.findOne({ _id: appointmentPatientId, owner_id: req.owner_id });
+    const doctor = await User.findOne({ _id: appointmentDoctorId, owner_id: req.owner_id, role: { IN: ['Doctor', 'Owner', 'Owner and Doctor'] } });
     if (!patient || !doctor) return res.status(400).json({ success: false, message: 'Appointment patient or doctor is invalid' });
 
     const selectedTreatments = Array.isArray(treatment.treatments) && treatment.treatments.length
@@ -512,7 +513,8 @@ exports.create = async (req, res) => {
 
     const invoiceNumber = `INV-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
     const invoice = await Invoice.create({
-      clinicId: req.clinicId,
+      enteredBy: req.user._id,
+      owner_id: req.owner_id,
       invoiceNumber,
       appointmentId: appointment._id,
       treatmentId: treatment._id,
@@ -543,21 +545,21 @@ exports.list = async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-    const query = { clinicId: req.clinicId };
+    const query = { owner_id: req.owner_id };
     const period = req.query.period === undefined ? undefined : String(req.query.period).toLowerCase();
     if (period && !validPeriods.includes(period)) {
       return res.status(400).json({ success: false, message: 'period must be week or month' });
     }
     const to = period ? new Date() : undefined;
     const from = period ? periodStart(period, to) : undefined;
-    if (period) query.issuedAt = { $gte: from, $lte: to };
-    if (req.user.role === 'DOCTOR') query.doctorId = req.user._id;
+    if (period) query.issuedAt = { GTE: from, LTE: to };
+    if (req.user.role === 'Doctor') query.doctorId = req.user._id;
     else if (req.query.doctorId) {
-      if (!mongoose.Types.ObjectId.isValid(req.query.doctorId)) return res.status(400).json({ success: false, message: 'Invalid doctorId' });
+      if (!validId(req.query.doctorId)) return res.status(400).json({ success: false, message: 'Invalid doctorId' });
       query.doctorId = req.query.doctorId;
     }
     if (req.query.appointmentId) {
-      if (!mongoose.Types.ObjectId.isValid(req.query.appointmentId)) {
+      if (!validId(req.query.appointmentId)) {
         return res.status(400).json({ success: false, message: 'Invalid appointmentId' });
       }
       query.appointmentId = req.query.appointmentId;
@@ -569,33 +571,31 @@ exports.list = async (req, res) => {
       query.status = req.query.status.toUpperCase();
     }
     const filters = [];
-    const remaining = { $subtract: ['$totalAmount', { $ifNull: ['$amountPaid', 0] }] };
-    const paid = { $ifNull: ['$amountPaid', 0] };
     const paymentFilters = {
-      PAID: { $or: [{ status: 'PAID' }, { $expr: { $lte: [remaining, 0] } }] },
-      UNPAID: { status: { $ne: 'VOID' }, $expr: { $and: [{ $gt: [remaining, 0] }, { $lte: [paid, 0] }] } },
-      PARTIALLY_PAID: { status: { $ne: 'VOID' }, $expr: { $and: [{ $gt: [remaining, 0] }, { $gt: [paid, 0] }] } }
+      PAID: { OR: [{ status: 'PAID' }, { EXPR: 'fullyPaid' }] },
+      UNPAID: { status: { NE: 'VOID' }, EXPR: 'unpaid' },
+      PARTIALLY_PAID: { status: { NE: 'VOID' }, EXPR: 'partial' }
     };
     if (Object.hasOwn(paymentFilters, req.query.paymentState)) filters.push(paymentFilters[req.query.paymentState]);
     const { term, regex } = parseAutocompleteQuery(req.query);
     if (term) {
       const [patients, doctors] = await Promise.all([
-        Patient.distinct('_id', { clinicId: req.clinicId, $or: [
+        Patient.distinct('_id', { owner_id: req.owner_id, OR: [
           { firstName: regex }, { lastName: regex },
-          { $expr: { $regexMatch: { input: { $concat: [{ $ifNull: ['$firstName', ''] }, ' ', { $ifNull: ['$lastName', ''] }] }, regex: regex.source, options: 'i' } } }
+          { EXPR: { fullName: regex.source } }
         ] }),
-        User.distinct('_id', { clinicId: req.clinicId, staffname: regex })
+        User.distinct('_id', { owner_id: req.owner_id, staffname: regex })
       ]);
-      filters.push({ $or: [
+      filters.push({ OR: [
         { invoiceNumber: regex }, { treatmentName: regex }, { status: regex },
-        { patientId: { $in: patients } }, { doctorId: { $in: doctors } }
+        { patientId: { IN: patients } }, { doctorId: { IN: doctors } }
       ] });
     }
-    if (filters.length) query.$and = filters;
+    if (filters.length) query.AND = filters;
     const order = req.query.sort === 'OLDEST' ? 1 : -1;
     const [data, count] = await Promise.all([
-      Invoice.find(query).populate('patientId', 'firstName middleName lastName phone').populate('doctorId', 'staffname').populate('treatmentId', 'diagnosis treatmentName treatmentMasterId').sort({ issuedAt: order, _id: order }).skip((page - 1) * limit).limit(limit),
-      Invoice.countDocuments(query)
+      Invoice.find(query).include('patientId', 'firstName middleName lastName phone').include('doctorId', 'staffname').include('treatmentId', 'diagnosis treatmentName treatmentMasterId').sort({ issuedAt: order, _id: order }).skip((page - 1) * limit).limit(limit),
+      Invoice.count(query)
     ]);
     return res.json({
       success: true,
@@ -625,11 +625,11 @@ exports.addPayment = async (req, res) => {
     const amount = Number(rawAmount);
     const amountCents = toCents(amount);
     const method = decodeDropdownCode('paymentMethod', String(req.body.method || 'CASH').toUpperCase());
-    if (!mongoose.Types.ObjectId.isValid(id) || !Number.isFinite(amount) || amountCents <= 0 || !paymentMethods.includes(method)) {
+    if (!validId(id) || !Number.isFinite(amount) || amountCents <= 0 || !paymentMethods.includes(method)) {
       return res.status(400).json({ success: false, message: 'A valid invoice ID and positive payment amount are required' });
     }
-    const query = { _id: id, clinicId: req.clinicId, status: { $ne: 'VOID' } };
-    if (req.user.role === 'DOCTOR') query.doctorId = req.user._id;
+    const query = { _id: id, owner_id: req.owner_id, status: { NE: 'VOID' } };
+    if (req.user.role === 'Doctor') query.doctorId = req.user._id;
     const invoice = await Invoice.findOne(query);
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
     const paidCents = toCents(invoice.amountPaid);
@@ -651,59 +651,38 @@ exports.addPayment = async (req, res) => {
 
 exports.dashboardSummary = async (req, res) => {
   try {
-    if (!isClinicAdminRole(req.user.role) && req.user.role !== 'DOCTOR') {
-      return res.status(403).json({ success: false, message: 'Only admins and doctors can view invoice totals' });
+    if (!isClinicFounderRole(req.user.role) && req.user.role !== 'Doctor') {
+      return res.status(403).json({ success: false, message: 'Only founders and doctors can view invoice totals' });
     }
     const period = String(req.query.period || 'month').toLowerCase();
     if (!validPeriods.includes(period)) return res.status(400).json({ success: false, message: 'period must be week or month' });
     const from = periodStart(period);
     const now = new Date();
-    const clinicObjectId = new mongoose.Types.ObjectId(req.clinicId);
-    const base = { clinicId: clinicObjectId, issuedAt: { $gte: from, $lte: now }, status: { $ne: 'VOID' } };
-    const doctorId = req.user.role === 'DOCTOR' ? req.user._id : req.query.doctorId;
+    const clinicKey = String(req.owner_id);
+    const base = { owner_id: clinicKey, issuedAt: { GTE: from, LTE: now }, status: { NE: 'VOID' } };
+    const doctorId = req.user.role === 'Doctor' ? req.user._id : req.query.doctorId;
     if (doctorId) {
-      if (!mongoose.Types.ObjectId.isValid(doctorId)) return res.status(400).json({ success: false, message: 'Invalid doctorId' });
-      const doctor = await User.findOne({ _id: doctorId, clinicId: req.clinicId, role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } }).select('_id');
+      if (!validId(doctorId)) return res.status(400).json({ success: false, message: 'Invalid doctorId' });
+      const doctor = await User.findOne({ _id: doctorId, owner_id: req.owner_id, role: { IN: ['Doctor', 'Owner', 'Owner and Doctor'] } }).select('_id');
       if (!doctor) return res.status(404).json({ success: false, message: 'Doctor not found in this clinic' });
     }
-    const doctorObjectId = doctorId ? new mongoose.Types.ObjectId(doctorId.toString()) : undefined;
+    const doctorKey = doctorId ? String(doctorId.toString()) : undefined;
     const scopedInvoiceQuery = { ...base };
-    const scopedPaymentQuery = { clinicId: clinicObjectId, status: { $ne: 'VOID' } };
-    if (doctorObjectId) {
-      scopedInvoiceQuery.doctorId = doctorObjectId;
-      scopedPaymentQuery.doctorId = doctorObjectId;
+    const scopedPaymentQuery = { owner_id: clinicKey, status: { NE: 'VOID' } };
+    if (doctorKey) {
+      scopedInvoiceQuery.doctorId = doctorKey;
+      scopedPaymentQuery.doctorId = doctorKey;
     }
 
     const doctorQuery = {
-      clinicId: clinicObjectId,
-      role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] }
+      owner_id: clinicKey,
+      role: { IN: ['Doctor', 'Owner', 'Owner and Doctor'] }
     };
-    if (doctorObjectId) doctorQuery._id = doctorObjectId;
+    if (doctorKey) doctorQuery._id = doctorKey;
 
     const [invoiceTotals, paymentTotals, clinicDoctors] = await Promise.all([
-      Invoice.aggregate([
-        { $match: scopedInvoiceQuery },
-        {
-          $group: {
-            _id: '$doctorId',
-            invoiceCount: { $sum: 1 },
-            invoicedAmount: { $sum: '$totalAmount' },
-            outstandingAmount: { $sum: { $subtract: ['$totalAmount', '$amountPaid'] } }
-          }
-        }
-      ]),
-      Invoice.aggregate([
-        { $match: scopedPaymentQuery },
-        { $unwind: '$payments' },
-        { $match: { 'payments.paidAt': { $gte: from, $lte: now } } },
-        {
-          $group: {
-            _id: '$doctorId',
-            paidAmount: { $sum: '$payments.amount' },
-            paymentCount: { $sum: 1 }
-          }
-        }
-      ]),
+      reports.invoices(scopedInvoiceQuery),
+      reports.payments(scopedPaymentQuery,from,now),
       User.find(doctorQuery).select('_id staffname').lean()
     ]);
 
@@ -731,7 +710,7 @@ exports.dashboardSummary = async (req, res) => {
       outstandingAmount: summary.outstandingAmount + toCents(doctor.outstandingAmount)
     }), { invoiceCount: 0, invoicedAmount: 0, paidAmount: 0, paymentCount: 0, outstandingAmount: 0 });
 
-    const clinic = isClinicAdminRole(req.user.role) ? {
+    const clinic = isClinicFounderRole(req.user.role) ? {
       invoiceCount: totals.invoiceCount,
       invoicedAmount: fromCents(totals.invoicedAmount),
       paidAmount: fromCents(totals.paidAmount),

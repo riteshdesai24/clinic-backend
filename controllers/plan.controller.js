@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const Plan = require('../models/Plan');
 const logger = require('../utils/logger');
 
@@ -84,7 +84,7 @@ exports.list = async (req, res) => {
       const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
       const [data, count] = await Promise.all([
         query.skip((page - 1) * limit).limit(limit),
-        Plan.countDocuments()
+        Plan.count()
       ]);
       return res.json({ success: true, page, limit, count, totalPages: Math.ceil(count / limit), data });
     }
@@ -111,7 +111,7 @@ exports.list = async (req, res) => {
  */
 exports.getById = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid plan ID' });
     }
     const plan = await Plan.findById(req.params.id);
@@ -143,7 +143,7 @@ exports.getById = async (req, res) => {
  */
 exports.update = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid plan ID' });
     }
     const { payload, error } = readPlanFields(req.body, false);
@@ -192,7 +192,7 @@ exports.update = async (req, res) => {
  */
 exports.remove = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid plan ID' });
     }
     const plan = await Plan.findByIdAndDelete(req.params.id);

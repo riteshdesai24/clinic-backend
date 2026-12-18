@@ -4,7 +4,7 @@ module.exports = (user) => {
   return jwt.sign(
     {
       userId: user._id,
-      clinicId: user.clinicId ?? user._id, // ADMIN's own _id acts as clinicId
+      owner_id: user.owner_id, // Owner's own _id acts as owner_id
       role: user.role,
       tokenVersion: user.tokenVersion || 0,
       plan: user.plan

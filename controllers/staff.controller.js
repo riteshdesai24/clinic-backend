@@ -1,17 +1,17 @@
 const { decodeDropdownCode } = require('../utils/dropdownCodes');
-const { clinicAdminRoles } = require('../utils/clinicAdminRoles');
+const { clinicFounderRoles } = require('../utils/clinicFounderRoles');
 const { profileRoleFor, withProfileRole } = require('../utils/publicProfileRole');
 const { readAccessMatrix } = require('../utils/accessMatrix');
 const readTeamMemberFields = require('../utils/teamMemberFields');
 const User = require('../models/User');
 const removeRecordAttachments = require('../utils/removeRecordAttachments');
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const ALLOWED_ROLES = ['STAFF', 'DOCTOR'];
+const ALLOWED_ROLES = ['Staff', 'Doctor'];
 const teamInvitation = require('../utils/teamInvitation');
 
 exports.createStaff = async (req, res) => {
@@ -21,7 +21,7 @@ exports.createStaff = async (req, res) => {
       return res.status(access.status).json({ success: false, message: access.message });
     }
 
-    const { staffname, email, phone, role = 'STAFF', specialization } = req.body;
+    const { staffname, email, phone, role = 'Staff', specialization } = req.body;
 
     if (typeof staffname !== 'string' || !staffname.trim() ||
         typeof email !== 'string' || !email.trim() ||
@@ -39,10 +39,10 @@ exports.createStaff = async (req, res) => {
       });
     }
 
-    if (role === 'DOCTOR' && (typeof specialization !== 'string' || !specialization.trim())) {
+    if (role === 'Doctor' && (typeof specialization !== 'string' || !specialization.trim())) {
       return res.status(400).json({
         success: false,
-        message: 'specialization is required for DOCTOR role'
+        message: 'specialization is required for Doctor role'
       });
     }
     if (specialization !== undefined && typeof specialization !== 'string') {
@@ -59,18 +59,18 @@ exports.createStaff = async (req, res) => {
       return res.status(409).json({ success: false, message: 'Email already exists' });
     }
 
-    // ✅ Admin is the logged-in user — use req.user._id
-    const adminId = req.clinicId;
-    const admin = await User.findOne({
-      _id: adminId,
-      role: { $in: clinicAdminRoles }
+    // ✅ Founder is the logged-in user — use req.user._id
+    const founderId = req.owner_id;
+    const founder = await User.findOne({
+      _id: founderId,
+      role: { IN: clinicFounderRoles }
     }).select('clinicName email plan');
 
-    if (!admin) {
-      return res.status(404).json({ success: false, message: 'Clinic admin not found' });
+    if (!founder) {
+      return res.status(404).json({ success: false, message: 'Clinic founder not found' });
     }
 
-    if (admin.plan === 'BRONZE') {
+    if (founder.plan === 'BRONZE') {
       return res.status(403).json({
         success: false,
         message: 'Upgrade your plan to add staff or doctors'
@@ -79,28 +79,28 @@ exports.createStaff = async (req, res) => {
 
     const invitation = await teamInvitation();
 
-    // ✅ clinicId = admin's _id, stamped on every staff/doctor they create
+    // ✅ owner_id = founder's _id, stamped on every staff/doctor they create
     const newMember = await User.create({
       ...readTeamMemberFields(req.body),
       ...(access.value && { accessMatrix: access.value }),
-      clinicId:  req.clinicId,
+      owner_id:  req.owner_id,
       staffname: staffname.trim(),
       email:     email.trim().toLowerCase(),
       phone:     phone.trim(),
       ...invitation.fields,
       role,
-      ...(role === 'DOCTOR' && { specialization: specialization.trim() })
+      ...(role === 'Doctor' && { specialization: specialization.trim() })
     });
 
     invitation.send(newMember.email, {
       name: newMember.staffname,
-      clinicName: admin.clinicName,
+      clinicName: founder.clinicName,
       role: newMember.role
     }).catch((err) => {
       logger.error('Welcome notification failed', { memberId: newMember._id, error: err.message });
     });
 
-    logger.info(`${role} created: ${newMember._id} for clinic: ${req.clinicId}`);
+    logger.info(`${role} created: ${newMember._id} for clinic: ${req.owner_id}`);
 
     const { password: _pw, resetPasswordToken, resetPasswordExpire, ...safeData } = withProfileRole(newMember);
 
@@ -135,22 +135,22 @@ exports.listStaff = async (req, res) => {
 
     // ✅ Filter by specific role if provided, otherwise return both
     const query = {
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       role: role && ALLOWED_ROLES.includes(role)
         ? role
-        : { $in: ALLOWED_ROLES }
+        : { IN: ALLOWED_ROLES }
     };
 
     const { term, regex } = parseAutocompleteQuery({ search });
-    if (term) query.$or = ['staffname', 'email', 'phone', 'profileRole'].map(field => ({ [field]: regex }));
+    if (term) query.OR = ['staffname', 'email', 'phone'].map(field => ({ [field]: regex }));
 
     if (cursor) {
-      if (!mongoose.Types.ObjectId.isValid(cursor)) {
+      if (!validId(cursor)) {
         return res.status(400).json({ success: false, message: 'Invalid cursor' });
       }
       query._id = sort === 'asc'
-        ? { $gt: new mongoose.Types.ObjectId(cursor) }
-        : { $lt: new mongoose.Types.ObjectId(cursor) };
+        ? { GT: String(cursor) }
+        : { LT: String(cursor) };
     }
 
     const page = cursor || req.query.page === undefined ? null : Math.max(parseInt(req.query.page, 10) || 1, 1);
@@ -160,7 +160,7 @@ exports.listStaff = async (req, res) => {
         .sort({ _id: sort === 'asc' ? 1 : -1 })
         .skip(page === null ? 0 : (page - 1) * pageLimit)
         .limit(pageLimit + 1),
-      page === null ? null : User.countDocuments(query)
+      page === null ? null : User.count(query)
     ]);
 
     const hasNextPage = members.length > pageLimit;
@@ -189,10 +189,10 @@ exports.autocomplete = async (req, res) => {
     if (!term) return res.json({ success: true, count: 0, data: [] });
 
     const query = {
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       isActive: true,
-      role: { $in: ALLOWED_ROLES },
-      $or: [
+      role: { IN: ALLOWED_ROLES },
+      OR: [
         { staffname: regex },
         { email: regex },
         { phone: regex }
@@ -230,14 +230,14 @@ exports.getStaffById = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid ID' });
     }
 
     const member = await User.findOne({
       _id: id,
-      clinicId: req.clinicId,
-      role: { $in: ALLOWED_ROLES }
+      owner_id: req.owner_id,
+      role: { IN: ALLOWED_ROLES }
     }).select('-password -resetPasswordToken -resetPasswordExpire');
 
     if (!member) {
@@ -263,26 +263,18 @@ exports.updateStaff = async (req, res) => {
 
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid ID' });
     }
 
     const safeUpdates = readTeamMemberFields(req.body);
 
     if (access.value) safeUpdates.accessMatrix = access.value;
-    if (Object.hasOwn(safeUpdates, 'profileRole')) {
-      if (typeof safeUpdates.profileRole !== 'string') {
-        return res.status(400).json({ success: false, message: 'profileRole must be a string' });
-      }
-      safeUpdates.profileRole = decodeDropdownCode('profileRole', safeUpdates.profileRole.trim());
-    }
-
-    // The form uses ST for a general staff member; the API stores STAFF.
     if (req.body.role !== undefined) {
       if (typeof req.body.role !== 'string') {
         return res.status(400).json({ success: false, message: 'Invalid role' });
       }
-      const requestedRole = req.body.role === 'ST' ? 'STAFF' : req.body.role;
+      const requestedRole = req.body.role;
       if (!ALLOWED_ROLES.includes(requestedRole)) {
         return res.status(400).json({
           success: false,
@@ -327,7 +319,7 @@ exports.updateStaff = async (req, res) => {
       }
       const emailExists = await User.findOne({
         email: safeUpdates.email,
-        _id: { $ne: id }
+        _id: { NE: id }
       });
       if (emailExists) {
         return res.status(409).json({ success: false, message: 'Email already in use' });
@@ -335,7 +327,7 @@ exports.updateStaff = async (req, res) => {
     }
 
     const member = await User.findOneAndUpdate(
-      { _id: id, clinicId: req.clinicId, role: { $in: ALLOWED_ROLES } },
+      { _id: id, owner_id: req.owner_id, role: { IN: ALLOWED_ROLES } },
       safeUpdates,
       { returnDocument: 'after', runValidators: true }
     ).select('-password -resetPasswordToken -resetPasswordExpire');
@@ -344,7 +336,7 @@ exports.updateStaff = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Member not found' });
     }
 
-    logger.info(`Member updated: ${id} by admin: ${req.user._id}`);
+    logger.info(`Member updated: ${id} by founder: ${req.user._id}`);
 
     return res.json({ success: true, message: 'Updated successfully', data: withProfileRole(member) });
 
@@ -367,23 +359,23 @@ exports.deleteStaff = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid ID' });
     }
 
     const member = await User.findOneAndDelete({
       _id: id,
-      clinicId: req.clinicId,
-      role: { $in: ALLOWED_ROLES }
+      owner_id: req.owner_id,
+      role: { IN: ALLOWED_ROLES }
     });
 
     if (!member) {
       return res.status(404).json({ success: false, message: 'Member not found' });
     }
 
-    await removeRecordAttachments({ clinicId: req.clinicId, recordType: 'staff', recordId: member._id });
+    await removeRecordAttachments({ owner_id: req.owner_id, recordType: 'staff', recordId: member._id });
 
-    logger.info(`Member deleted: ${id} by admin: ${req.user._id}`);
+    logger.info(`Member deleted: ${id} by founder: ${req.user._id}`);
 
     return res.json({ success: true, message: 'Deleted successfully' });
 

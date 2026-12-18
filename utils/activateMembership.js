@@ -3,7 +3,10 @@ const Clinic = require('../models/Clinic');
 
 const addMonths = require('./addMonths');
 
-module.exports = async (payment, paymentId, activatedAt = new Date()) => {
+module.exports = async (saved, paymentId, activatedAt = new Date()) => require('../db/mysql').transaction(async cx=>{
+  await cx.execute('SELECT _id FROM payments WHERE _id=? AND owner_id=? FOR UPDATE',[saved._id,saved.owner_id]);
+  const payment=await require('../models/Payment').findOne({_id:saved._id,owner_id:saved.owner_id});
+  if(!payment)throw Error('Unknown order');
   if (payment.status !== 'SUCCESS') {
     payment.status = 'SUCCESS';
     payment.paymentId = paymentId || payment.paymentId;
@@ -22,38 +25,39 @@ module.exports = async (payment, paymentId, activatedAt = new Date()) => {
     await payment.save();
   }
 
+  Object.assign(saved, payment);
   const user = await User.findOneAndUpdate(
     {
-      _id: payment.clinicId,
-      role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] },
-      $or: [{ trialState: 'ACTIVE' }, { planActivatedAt: null }, { planActivatedAt: { $lte: payment.activatedAt } }]
+      _id: payment.owner_id,
+      role: { IN: ['Owner', 'Owner and Doctor'] },
+      OR: [{ trialState: 'ACTIVE' }, { planActivatedAt: null }, { planActivatedAt: { LTE: payment.activatedAt } }]
     },
     {
-      $set: {
+      SET: {
         plan: payment.plan,
         planActivatedAt: payment.activatedAt,
         planExpiresAt: payment.expiresAt
       },
-      $unset: { trialState: 1 }
+      CLEAR: { trialState: 1 }
     },
     { returnDocument: 'after', runValidators: true }
   );
 
   if (!user) {
     // A delayed callback must never restore an older paid plan.
-    const current = await User.findOne({ _id: payment.clinicId, role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] } });
+    const current = await User.findOne({ _id: payment.owner_id, role: { IN: ['Owner', 'Owner and Doctor'] } });
     if (current) return { payment, user: current };
-    throw new Error(`Clinic admin not found for payment ${payment.orderId}`);
+    throw new Error(`Clinic founder not found for payment ${payment.orderId}`);
   }
 
   // Keep membership in sync for accounts with an existing Clinic document.
   await Clinic.updateOne(
     {
       ownerUserId: user._id,
-      $or: [{ planActivatedAt: null }, { planActivatedAt: { $lte: payment.activatedAt } }, { plan: 'FREE' }]
+      OR: [{ planActivatedAt: null }, { planActivatedAt: { LTE: payment.activatedAt } }, { plan: 'FREE' }]
     },
     {
-      $set: {
+      SET: {
         plan: payment.plan,
         planActivatedAt: payment.activatedAt,
         planExpiresAt: payment.expiresAt
@@ -62,4 +66,4 @@ module.exports = async (payment, paymentId, activatedAt = new Date()) => {
   );
 
   return { payment, user };
-};
+});

@@ -14,8 +14,8 @@ router.route('/')
   .post(logoUpload, controller.updateCurrent)
   .put(logoUpload, controller.updateCurrent);
 router.delete('/', controller.deactivateCurrent);
-router.put('/logo', allowRoles('ADMIN'), controller.updateLogo);
+router.put('/logo', allowRoles('Owner'), controller.updateLogo);
 router.get('/logo', controller.getLogo);
-router.delete('/logo', allowRoles('ADMIN'), controller.deleteLogo);
+router.delete('/logo', allowRoles('Owner'), controller.deleteLogo);
 
 module.exports = router;

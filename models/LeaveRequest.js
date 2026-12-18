@@ -1,15 +1,15 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const LeaveRequestSchema = new mongoose.Schema(
+const LeaveRequestSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       index: true,
     },
     staffId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       required: true,
       index: true,
@@ -62,7 +62,7 @@ const LeaveRequestSchema = new mongoose.Schema(
       index: true,
     },
     reviewedBy: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       default: null,
     },
@@ -80,7 +80,7 @@ const LeaveRequestSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-LeaveRequestSchema.index({ clinicId: 1, staffId: 1, startDate: 1, endDate: 1 });
-LeaveRequestSchema.index({ clinicId: 1, status: 1, createdAt: -1 });
+LeaveRequestSchema.index({ owner_id: 1, staffId: 1, startDate: 1, endDate: 1 });
+LeaveRequestSchema.index({ owner_id: 1, status: 1, createdAt: -1 });
 
-module.exports = mongoose.model('LeaveRequest', LeaveRequestSchema);
+module.exports = define('LeaveRequest', LeaveRequestSchema);

@@ -55,13 +55,13 @@
       "name": "Authentication",
       "item": [
         {
-          "name": "Register admin",
+          "name": "Register founder",
           "request": {
             "method": "POST",
             "auth": { "type": "noauth" },
             "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\"firstName\":\"Jane\",\"lastName\":\"Doe\",\"phone\":\"9876543210\",\"clinicName\":\"Demo Clinic\",\"password\":\"ClinicDemo@123\",\"confirmPassword\":\"ClinicDemo@123\",\"email\":\"admin@example.com\"}", "options": { "raw": { "language": "json" } } },
-            "url": "{{baseUrl}}/api/admin/register"
+            "body": { "mode": "raw", "raw": "{\"firstName\":\"Jane\",\"lastName\":\"Doe\",\"phone\":\"9876543210\",\"clinicName\":\"Demo Clinic\",\"password\":\"ClinicDemo@123\",\"confirmPassword\":\"ClinicDemo@123\",\"email\":\"founder@example.com\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/founder/register"
           },
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code < 300) {", "  const data = pm.response.json();", "  if (data.token) pm.collectionVariables.set('token', data.token);", "}"] } }]
         },
@@ -145,7 +145,7 @@
       "item": [
         {
           "name": "Create user",
-          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"staffname\":\"Jamie User\",\"email\":\"jamie.user@example.com\",\"phone\":\"+15551234567\",\"role\":\"STAFF\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/users" }
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"staffname\":\"Jamie User\",\"email\":\"jamie.user@example.com\",\"phone\":\"+15551234567\",\"role\":\"Staff\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/users" }
         },
         {
           "name": "List users",
@@ -170,7 +170,7 @@
       "item": [
         {
           "name": "Create staff or doctor",
-          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"staffname\":\"Jamie Staff\",\"email\":\"jamie.staff@example.com\",\"phone\":\"+15551234567\",\"role\":\"STAFF\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/staff" }
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"staffname\":\"Jamie Staff\",\"email\":\"jamie.staff@example.com\",\"phone\":\"+15551234567\",\"role\":\"Staff\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/staff" }
         },
         {
           "name": "Autocomplete staff",
@@ -178,7 +178,7 @@
         },
         {
           "name": "List staff",
-          "request": { "method": "GET", "url": "{{baseUrl}}/api/staff?cursor={{cursor}}&limit={{limit}}&search={{search}}&sort=asc&role=STAFF" }
+          "request": { "method": "GET", "url": "{{baseUrl}}/api/staff?cursor={{cursor}}&limit={{limit}}&search={{search}}&sort=asc&role=Staff" }
         },
         {
           "name": "Get staff by ID",
@@ -371,7 +371,7 @@
         },
         {
           "name": "Mark attendance",
-          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"staffId\":\"{{staffId}}\",\"date\":\"2026-10-10\",\"status\":\"PRESENT\",\"note\":\"Marked by admin\",\"clockIn\":\"2026-10-10T09:00:00.000Z\",\"clockOut\":\"2026-10-10T17:00:00.000Z\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/attendance/mark" }
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\"staffId\":\"{{staffId}}\",\"date\":\"2026-10-10\",\"status\":\"PRESENT\",\"note\":\"Marked by founder\",\"clockIn\":\"2026-10-10T09:00:00.000Z\",\"clockOut\":\"2026-10-10T17:00:00.000Z\"}", "options": { "raw": { "language": "json" } } }, "url": "{{baseUrl}}/api/attendance/mark" }
         },
         {
           "name": "Delete attendance record",
@@ -552,7 +552,7 @@
     },
     {
       "name": "Dashboard",
-      "description": "Appointment status counts are clinic-wide for ADMIN/STAFF and restricted to the logged-in doctor for DOCTOR.",
+      "description": "Appointment status counts are clinic-wide for Owner and Owner and Doctor and restricted to the logged-in doctor for Doctor.",
       "item": [
         { "name": "All appointment counts", "request": { "method": "GET", "url": "{{baseUrl}}/api/dashboard/appointments?period=all" } },
         { "name": "Today's appointment counts", "request": { "method": "GET", "url": "{{baseUrl}}/api/dashboard/appointments?period=today" } },

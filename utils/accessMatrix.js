@@ -3,9 +3,9 @@ const { decodeDropdownCode } = require('./dropdownCodes');
 const editable = ['entry', 'edit', 'delete'];
 const reportable = [...editable, 'report'];
 const modules = {
-  patient: ['delete'],
-  appointment: ['delete', 'report'],
-  treatmentSettings: editable,
+  patient: reportable,
+  appointment: reportable,
+  treatmentSettings: reportable,
   clinicalNotes: editable,
   treatmentPlan: reportable,
   prescription: editable,
@@ -23,8 +23,8 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 
 function readAccessMatrix(req) {
   if (!Object.hasOwn(req.body, 'accessMatrix')) return {};
-  if (!['ADMIN', 'ADMIN_DOCTOR'].includes(req.user.role)) {
-    return { status: 403, message: 'Only clinic admins can change module access.' };
+  if (!['Owner', 'Owner and Doctor'].includes(req.user.role)) {
+    return { status: 403, message: 'Only clinic founders can change module access.' };
   }
 
   let matrix = req.body.accessMatrix;
@@ -55,4 +55,10 @@ function readAccessMatrix(req) {
   return { value };
 }
 
-module.exports = { readAccessMatrix };
+function defaultRights() {
+  return Object.fromEntries(Object.entries(modules).map(([key, actions]) => [
+    key, Object.fromEntries(actions.map(action => [action, { scope: 'inherit' }]))
+  ]));
+}
+
+module.exports = { readAccessMatrix, defaultRights };

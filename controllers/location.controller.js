@@ -1,5 +1,5 @@
 const logger = require('../utils/logger');
-const { Country, State, City } = require('../super-admin/models/LocationMaster');
+const { Country, State, City } = require('../models/LocationMaster');
 
 const API_ROOT = 'https://countriesnow.space/api/v0.1/countries';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -66,7 +66,7 @@ exports.states = async (req, res) => {
     const suggestions = matchingValues(CURRENT_STATES_AND_UTS, q, limit);
     const countryRecord = await Country.findOne({ name: /^India$/i, isActive: true }).select('_id').lean();
     const states = countryRecord
-      ? await State.find({ country: countryRecord._id, isActive: true, name: { $in: suggestions.map((item) => item.value) } }).select('_id name country').lean()
+      ? await State.find({ country: countryRecord._id, isActive: true, name: { IN: suggestions.map((item) => item.value) } }).select('_id name country').lean()
       : [];
     const statesByName = new Map(states.map((item) => [item.name.toLowerCase(), item]));
     const data = suggestions.map((item) => ({
@@ -109,7 +109,7 @@ exports.cities = async (req, res) => {
     }))).flat();
     const suggestions = matchingValues(cities, q, limit);
     const cityRecords = stateRecord
-      ? await City.find({ state: stateRecord._id, isActive: true, name: { $in: suggestions.map((item) => item.value) } }).select('_id name state').lean()
+      ? await City.find({ state: stateRecord._id, isActive: true, name: { IN: suggestions.map((item) => item.value) } }).select('_id name state').lean()
       : [];
     const citiesByName = new Map(cityRecords.map((item) => [item.name.toLowerCase(), item]));
     const data = suggestions.map((item) => ({

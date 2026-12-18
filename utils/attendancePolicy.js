@@ -4,7 +4,7 @@ const Holiday = require('../models/Holiday');
 const LeaveBalance = require('../models/LeaveBalance');
 const AttendanceAuditLog = require('../models/AttendanceAuditLog');
 const Notification = require('../models/Notification');
-const { isClinicAdminRole } = require('./clinicAdminRoles');
+const { isClinicFounderRole } = require('./clinicFounderRoles');
 const logger = require('./logger');
 
 const DATE_STRING_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -67,10 +67,10 @@ function parseHHMM(hhmm, fallback = 9 * 60) {
   return h * 60 + m;
 }
 
-async function getOrCreatePolicy(clinicId) {
+async function getOrCreatePolicy(owner_id) {
   return LeavePolicy.findOneAndUpdate(
-    { clinicId },
-    { $setOnInsert: { clinicId } },
+    { owner_id },
+    { ON_INSERT: { owner_id } },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 }
@@ -88,7 +88,7 @@ function computeAttendanceStatus({ clockInDate, user, policy }) {
   return actualMinutes > shiftStartMinutes + grace ? 'LATE' : 'PRESENT';
 }
 
-async function calculateLeaveWorkingDates({ clinicId, startDate, endDate, durationMode, user, policy }) {
+async function calculateLeaveWorkingDates({ owner_id, startDate, endDate, durationMode, user, policy }) {
   const startMs = Date.parse(`${startDate}T00:00:00.000Z`);
   const endMs = Date.parse(`${endDate}T00:00:00.000Z`);
   if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
@@ -100,9 +100,9 @@ async function calculateLeaveWorkingDates({ clinicId, startDate, endDate, durati
   }
 
   const holidays = await Holiday.find({
-    clinicId,
+    owner_id,
     isActive: true,
-    date: { $gte: startDate, $lte: endDate },
+    date: { GTE: startDate, LTE: endDate },
   }).lean();
   const holidayByDate = new Map(holidays.map((h) => [h.date, h.name]));
   const weekendSet = new Set(policy?.weekendDays || ['sun']);
@@ -144,15 +144,15 @@ function groupDaysByYear(workingDates, durationMode) {
   return byYear;
 }
 
-async function getOrCreateLeaveBalance({ clinicId, staffId, year, policy }) {
-  const resolvedPolicy = policy || (await getOrCreatePolicy(clinicId));
+async function getOrCreateLeaveBalance({ owner_id, staffId, year, policy }) {
+  const resolvedPolicy = policy || (await getOrCreatePolicy(owner_id));
   const allowances = {};
   for (const type of LEAVE_TYPES) {
     allowances[type] = resolvedPolicy.annualAllowances?.[type] ?? 0;
   }
   return LeaveBalance.findOneAndUpdate(
-    { clinicId, staffId, year },
-    { $setOnInsert: { clinicId, staffId, year, allowances } },
+    { owner_id, staffId, year },
+    { ON_INSERT: { owner_id, staffId, year, allowances } },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 }
@@ -179,21 +179,21 @@ function hasMatrixScope(matrix, moduleName, action) {
 }
 
 const ROLE_LABELS = {
-  ADMIN: 'Owner',
-  ADMIN_DOCTOR: 'Owner and Doctor',
-  DOCTOR: 'Doctor',
-  STAFF: 'Staff',
+  Owner: 'Owner',
+  'Owner and Doctor': 'Owner and Doctor',
+  Doctor: 'Doctor',
+  Staff: 'Staff',
 };
 
 function computeCapabilities(user, policy) {
-  const isOwnerRole = isClinicAdminRole(user?.role); // ADMIN (Owner) or ADMIN_DOCTOR (Owner and Doctor)
-  const isDoctor = user?.role === 'DOCTOR';
-  const isStaff = user?.role === 'STAFF';
+  const isOwnerRole = isClinicFounderRole(user?.role); // Owner (Owner) or Owner and Doctor (Owner and Doctor)
+  const isDoctor = user?.role === 'Doctor';
+  const isStaff = user?.role === 'Staff';
   const matrix = user?.accessMatrix || {};
 
   return {
     roleLabel: ROLE_LABELS[user?.role] || user?.role || '',
-    isAdmin: isOwnerRole,
+    isFounder: isOwnerRole,
     isOwnerOrOwnerDoctor: isOwnerRole,
     isDoctor,
     isStaff,
@@ -210,10 +210,10 @@ function computeCapabilities(user, policy) {
   };
 }
 
-async function recordAuditLog({ clinicId, entityType, entityId, targetUserId = null, actorUserId, action, beforeState = null, afterState = null, reason = '' }) {
+async function recordAuditLog({ owner_id, entityType, entityId, targetUserId = null, actorUserId, action, beforeState = null, afterState = null, reason = '' }) {
   try {
     await AttendanceAuditLog.create({
-      clinicId,
+      owner_id,
       entityType,
       entityId,
       targetUserId,

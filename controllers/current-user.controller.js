@@ -5,9 +5,9 @@ const logger = require('../utils/logger');
 exports.getCurrentUser = async (req, res) => {
   try {
     const user = req.user;
-    const isClinicAdmin = ['ADMIN', 'ADMIN_DOCTOR'].includes(user.role);
-    const clinicOwnerId = isClinicAdmin ? user._id : user.clinicId;
-    const clinicOwner = isClinicAdmin
+    const isClinicFounder = ['Owner', 'Owner and Doctor'].includes(user.role);
+    const clinicOwnerId = isClinicFounder ? user._id : user.owner_id;
+    const clinicOwner = isClinicFounder
       ? user
       : (clinicOwnerId
         ? await User.findById(clinicOwnerId).select(

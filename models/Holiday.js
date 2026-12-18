@@ -1,9 +1,9 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const HolidaySchema = new mongoose.Schema(
+const HolidaySchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       index: true,
@@ -32,6 +32,6 @@ const HolidaySchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-HolidaySchema.index({ clinicId: 1, date: 1 }, { unique: true });
+HolidaySchema.index({ owner_id: 1, date: 1 }, { unique: true });
 
-module.exports = mongoose.model('Holiday', HolidaySchema);
+module.exports = define('Holiday', HolidaySchema);

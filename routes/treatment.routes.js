@@ -6,7 +6,7 @@ const createAttachmentController = require('../controllers/recordAttachment.cont
 const { protect, allowRoles } = require('../middlewares/auth');
 const attachments = createAttachmentController(Treatment, 'treatment');
 
-r.use(protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'));
+r.use(protect, allowRoles('Owner', 'Staff', 'Doctor'));
 
 // Create
 r.post('/', c.create);

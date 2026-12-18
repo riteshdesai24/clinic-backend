@@ -5,9 +5,9 @@ const router = require('express').Router();
 const controller = require('../controllers/dentaltreatment.controller');
 const { protect, allowRoles } = require('../middlewares/auth');
 
-router.get('/export', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), workbook.treatmentExport(TreatmentType));
-router.get('/import/template', protect, allowRoles('ADMIN', 'STAFF'), workbook.treatmentTemplate);
-router.post('/import', protect, allowRoles('ADMIN', 'STAFF'), workbook.upload, workbook.treatmentImport(controller.create, Category));
+router.get('/export', protect, allowRoles('Owner', 'Staff', 'Doctor'), workbook.treatmentExport(TreatmentType));
+router.get('/import/template', protect, allowRoles('Owner', 'Staff'), workbook.treatmentTemplate);
+router.post('/import', protect, allowRoles('Owner', 'Staff'), workbook.upload, workbook.treatmentImport(controller.create, Category));
 
 router.use('/categories', require('./treatmentCategory.routes'));
 
@@ -17,7 +17,7 @@ router.use('/categories', require('./treatmentCategory.routes'));
 router.post(
   '/',
   protect,
-  allowRoles('ADMIN', 'STAFF'),
+  allowRoles('Owner', 'Staff'),
   controller.create
 );
 
@@ -27,7 +27,7 @@ router.post(
 router.get(
   '/',
   protect,
-  allowRoles('ADMIN', 'STAFF', 'DOCTOR'),
+  allowRoles('Owner', 'Staff', 'Doctor'),
   controller.getAll
 );
 
@@ -37,7 +37,7 @@ router.get(
 router.get(
   '/:id',
   protect,
-  allowRoles('ADMIN', 'STAFF', 'DOCTOR'),
+  allowRoles('Owner', 'Staff', 'Doctor'),
   controller.getById
 );
 
@@ -47,7 +47,7 @@ router.get(
 router.put(
   '/:id',
   protect,
-  allowRoles('ADMIN', 'STAFF'),
+  allowRoles('Owner', 'Staff'),
   controller.update
 );
 
@@ -57,7 +57,7 @@ router.put(
 router.delete(
   '/:id',
   protect,
-  allowRoles('ADMIN'),
+  allowRoles('Owner'),
   controller.remove
 );
 

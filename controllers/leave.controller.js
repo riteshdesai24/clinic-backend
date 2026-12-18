@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+const { validId, newId } = require('../db/id');
 const XLSX = require('xlsx');
 const LeaveRequest = require('../models/LeaveRequest');
 const LeaveBalance = require('../models/LeaveBalance');
@@ -26,6 +26,26 @@ const DURATION_MODES = ['FULL_DAY', 'HALF_DAY', 'MULTI_DAY'];
 const HALF_DAY_SESSIONS = ['FIRST_HALF', 'SECOND_HALF'];
 const LEAVE_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'];
 
+const Attachment = require('../models/Attachment');
+
+async function includeProof(rows, req) {
+  // Match the attachment controller's owner, founder and doctor visibility rules.
+  const ids = rows.filter(row => ['Owner', 'Owner and Doctor'].includes(req.user.role) ||
+    String(row.staffId?._id || row.staffId) === String(req.user._id) ||
+    (req.user.role === 'Doctor' && row.staffId?.role === 'Staff')).map(row => row._id);
+  if (!ids.length) return;
+  const proofs = await Attachment.find({ owner_id: req.owner_id, recordType: 'leave', recordId: { IN: ids } })
+    .select('recordId originalName').sort({ createdAt: 1 }).lean();
+  const latest = new Map(proofs.map(file => [String(file.recordId), file]));
+  for (const row of rows) {
+    const proof = latest.get(String(row._id));
+    if (proof) {
+      row.attachmentName = proof.originalName;
+      row.attachmentId = proof._id;
+    }
+  }
+}
+
 function hasDateOverlap(reqA, reqB) {
   const datesB = new Set(reqB.workingDates || []);
   for (const d of reqA.workingDates || []) {
@@ -39,30 +59,25 @@ function hasDateOverlap(reqA, reqB) {
   return false;
 }
 
-async function reservePendingBalance({ clinicId, staffId, leaveType, byYear, policy }) {
+async function reservePendingBalance({ owner_id, staffId, leaveType, byYear, policy }) {
   const applied = [];
   for (const [year, days] of byYear.entries()) {
-    await getOrCreateLeaveBalance({ clinicId, staffId, year, policy });
+    await getOrCreateLeaveBalance({ owner_id, staffId, year, policy });
     const updated = await LeaveBalance.findOneAndUpdate(
       {
-        clinicId,
+        owner_id,
         staffId,
         year,
-        $expr: {
-          $gte: [
-            { $subtract: [`$allowances.${leaveType}`, { $add: [`$used.${leaveType}`, `$pending.${leaveType}`] }] },
-            days,
-          ],
-        },
+        EXPR: { availableLeave: leaveType, days },
       },
-      { $inc: { [`pending.${leaveType}`]: days } },
+      { INCREMENT: { [`pending.${leaveType}`]: days } },
       { returnDocument: 'after' }
     );
     if (!updated) {
       for (const rollback of applied) {
         await LeaveBalance.updateOne(
-          { clinicId, staffId, year: rollback.year },
-          { $inc: { [`pending.${leaveType}`]: -rollback.days } }
+          { owner_id, staffId, year: rollback.year },
+          { INCREMENT: { [`pending.${leaveType}`]: -rollback.days } }
         );
       }
       return { ok: false, year, requested: days };
@@ -72,24 +87,24 @@ async function reservePendingBalance({ clinicId, staffId, leaveType, byYear, pol
   return { ok: true };
 }
 
-async function releasePendingBalance({ clinicId, staffId, leaveType, byYear }) {
+async function releasePendingBalance({ owner_id, staffId, leaveType, byYear }) {
   for (const [year, days] of byYear.entries()) {
     await LeaveBalance.updateOne(
-      { clinicId, staffId, year },
-      { $inc: { [`pending.${leaveType}`]: -days } }
+      { owner_id, staffId, year },
+      { INCREMENT: { [`pending.${leaveType}`]: -days } }
     );
   }
 }
 
 /**
  * POST /api/leaves
- * Staff / Doctor / Admin / Owner applies for leave
+ * Staff / Doctor / Founder / Owner applies for leave
  */
 exports.applyLeave = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
+    const owner_id = req.owner_id;
     const staffId = req.user._id;
-    const policy = await getOrCreatePolicy(clinicId);
+    const policy = await getOrCreatePolicy(owner_id);
 
     const { leaveType, durationMode, halfDaySession, startDate, endDate, reason } = req.body;
     if (typeof leaveType !== 'string' || !LEAVE_TYPES.includes(leaveType)) {
@@ -116,7 +131,7 @@ exports.applyLeave = async (req, res) => {
     }
 
     const calc = await calculateLeaveWorkingDates({
-      clinicId,
+      owner_id,
       startDate,
       endDate: effectiveEndDate,
       durationMode,
@@ -133,11 +148,11 @@ exports.applyLeave = async (req, res) => {
 
     // Overlap check against existing PENDING or APPROVED requests
     const candidates = await LeaveRequest.find({
-      clinicId,
+      owner_id,
       staffId,
-      status: { $in: ['PENDING', 'APPROVED'] },
-      startDate: { $lte: effectiveEndDate },
-      endDate: { $gte: startDate },
+      status: { IN: ['PENDING', 'APPROVED'] },
+      startDate: { LTE: effectiveEndDate },
+      endDate: { GTE: startDate },
     }).lean();
 
     const candidateReq = { durationMode, halfDaySession: durationMode === 'HALF_DAY' ? halfDaySession : null, workingDates: calc.workingDates };
@@ -151,10 +166,10 @@ exports.applyLeave = async (req, res) => {
     // Prevent full-day leave if already clocked in on any target working date
     if (durationMode !== 'HALF_DAY') {
       const punchedAttendance = await Attendance.findOne({
-        clinicId,
+        owner_id,
         staffId,
-        date: { $in: calc.workingDates },
-        clockIn: { $ne: null },
+        date: { IN: calc.workingDates },
+        clockIn: { NE: null },
       }).lean();
       if (punchedAttendance) {
         return res.status(409).json({
@@ -165,7 +180,7 @@ exports.applyLeave = async (req, res) => {
     }
 
     const byYear = groupDaysByYear(calc.workingDates, durationMode);
-    const reserve = await reservePendingBalance({ clinicId, staffId, leaveType, byYear, policy });
+    const reserve = await reservePendingBalance({ owner_id, staffId, leaveType, byYear, policy });
     if (!reserve.ok) {
       return res.status(400).json({
         success: false,
@@ -176,7 +191,7 @@ exports.applyLeave = async (req, res) => {
     let leave;
     try {
       leave = await LeaveRequest.create({
-        clinicId,
+        owner_id,
         staffId,
         leaveType,
         durationMode,
@@ -189,24 +204,24 @@ exports.applyLeave = async (req, res) => {
         status: 'PENDING',
       });
     } catch (createErr) {
-      await releasePendingBalance({ clinicId, staffId, leaveType, byYear });
+      await releasePendingBalance({ owner_id, staffId, leaveType, byYear });
       throw createErr;
     }
 
     // Notify clinic approvers
-    const approverRoles = policy.doctorCanApproveStaffLeave && req.user.role === 'STAFF'
-      ? ['ADMIN', 'ADMIN_DOCTOR', 'DOCTOR']
-      : ['ADMIN', 'ADMIN_DOCTOR'];
+    const approverRoles = policy.doctorCanApproveStaffLeave && req.user.role === 'Staff'
+      ? ['Owner', 'Owner and Doctor', 'Doctor']
+      : ['Owner', 'Owner and Doctor'];
     const approvers = await User.find({
-      $or: [
-        { clinicId, role: { $in: approverRoles }, isActive: true, isDeleted: { $ne: true } },
-        { _id: clinicId, role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] }, isActive: true, isDeleted: { $ne: true } },
+      OR: [
+        { owner_id, role: { IN: approverRoles }, isActive: true, isDeleted: { NE: true } },
+        { _id: owner_id, role: { IN: ['Owner', 'Owner and Doctor'] }, isActive: true, isDeleted: { NE: true } },
       ],
-      _id: { $ne: staffId },
+      _id: { NE: staffId },
     }).select('_id').lean();
 
     await createNotifications(approvers.map((a) => ({
-      clinicId,
+      owner_id,
       userId: a._id,
       type: 'LEAVE_SUBMITTED',
       title: 'New leave request',
@@ -216,7 +231,7 @@ exports.applyLeave = async (req, res) => {
     })));
 
     await recordAuditLog({
-      clinicId,
+      owner_id,
       entityType: 'LEAVE_REQUEST',
       entityId: leave._id,
       targetUserId: staffId,
@@ -248,14 +263,14 @@ exports.applyLeave = async (req, res) => {
  */
 exports.getMyBalances = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const currentYear = Number(formatDateInTimezone(new Date(), policy.timezone).slice(0, 4));
     const year = req.query.year === undefined ? currentYear : Number(req.query.year);
     if (!Number.isInteger(year) || year < 2020 || year > 2100) {
       return res.status(400).json({ success: false, message: 'Invalid year' });
     }
-    const bal = await getOrCreateLeaveBalance({ clinicId, staffId: req.user._id, year, policy });
+    const bal = await getOrCreateLeaveBalance({ owner_id, staffId: req.user._id, year, policy });
     return res.json({
       success: true,
       year,
@@ -272,8 +287,8 @@ exports.getMyBalances = async (req, res) => {
  */
 exports.getMyLeaves = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const query = { clinicId, staffId: req.user._id };
+    const owner_id = req.owner_id;
+    const query = { owner_id, staffId: req.user._id };
     if (req.query.status !== undefined) {
       if (typeof req.query.status !== 'string' || !LEAVE_STATUSES.includes(req.query.status)) {
         return res.status(400).json({ success: false, message: 'Invalid leave status filter' });
@@ -290,12 +305,13 @@ exports.getMyLeaves = async (req, res) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
     const [data, count] = await Promise.all([
       LeaveRequest.find(query)
-        .populate('reviewedBy', 'staffname email role')
+        .include('reviewedBy', 'staffname email role')
         .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
-        .limit(limit),
-      LeaveRequest.countDocuments(query),
+        .limit(limit).lean(),
+      LeaveRequest.count(query),
     ]);
+    await includeProof(data, req);
     return res.json({ success: true, page, limit, count, totalPages: Math.ceil(count / limit), data });
   } catch (err) {
     logger.error('Get My Leaves Error', { error: err.message });
@@ -309,17 +325,17 @@ exports.getMyLeaves = async (req, res) => {
  */
 exports.editLeave = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    const owner_id = req.owner_id;
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid leave request ID' });
     }
-    const existing = await LeaveRequest.findOne({ _id: req.params.id, clinicId, staffId: req.user._id });
+    const existing = await LeaveRequest.findOne({ _id: req.params.id, owner_id, staffId: req.user._id });
     if (!existing) return res.status(404).json({ success: false, message: 'Leave request not found' });
     if (existing.status !== 'PENDING') {
       return res.status(409).json({ success: false, message: 'Only PENDING leave requests can be edited' });
     }
 
-    const policy = await getOrCreatePolicy(clinicId);
+    const policy = await getOrCreatePolicy(owner_id);
     const leaveType = req.body.leaveType ?? existing.leaveType;
     const durationMode = req.body.durationMode ?? existing.durationMode;
     const halfDaySession = durationMode === 'HALF_DAY' ? (req.body.halfDaySession ?? existing.halfDaySession) : null;
@@ -344,7 +360,7 @@ exports.editLeave = async (req, res) => {
     }
 
     const calc = await calculateLeaveWorkingDates({
-      clinicId, startDate, endDate, durationMode, user: req.user, policy,
+      owner_id, startDate, endDate, durationMode, user: req.user, policy,
     });
     if (calc.error) return res.status(400).json({ success: false, message: calc.error });
     if (calc.billableDays <= 0 || !calc.workingDates.length) {
@@ -352,12 +368,12 @@ exports.editLeave = async (req, res) => {
     }
 
     const candidates = await LeaveRequest.find({
-      _id: { $ne: existing._id },
-      clinicId,
+      _id: { NE: existing._id },
+      owner_id,
       staffId: req.user._id,
-      status: { $in: ['PENDING', 'APPROVED'] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
+      status: { IN: ['PENDING', 'APPROVED'] },
+      startDate: { LTE: endDate },
+      endDate: { GTE: startDate },
     }).lean();
     const candidateReq = { durationMode, halfDaySession, workingDates: calc.workingDates };
     if (candidates.some((c) => hasDateOverlap(candidateReq, c))) {
@@ -365,10 +381,10 @@ exports.editLeave = async (req, res) => {
     }
     if (durationMode !== 'HALF_DAY') {
       const punchedAttendance = await Attendance.findOne({
-        clinicId,
+        owner_id,
         staffId: req.user._id,
-        date: { $in: calc.workingDates },
-        clockIn: { $ne: null },
+        date: { IN: calc.workingDates },
+        clockIn: { NE: null },
       }).lean();
       if (punchedAttendance) {
         return res.status(409).json({
@@ -381,10 +397,10 @@ exports.editLeave = async (req, res) => {
     const oldByYear = groupDaysByYear(existing.workingDates, existing.durationMode);
     const newByYear = groupDaysByYear(calc.workingDates, durationMode);
 
-    await releasePendingBalance({ clinicId, staffId: req.user._id, leaveType: existing.leaveType, byYear: oldByYear });
-    const reserve = await reservePendingBalance({ clinicId, staffId: req.user._id, leaveType, byYear: newByYear, policy });
+    await releasePendingBalance({ owner_id, staffId: req.user._id, leaveType: existing.leaveType, byYear: oldByYear });
+    const reserve = await reservePendingBalance({ owner_id, staffId: req.user._id, leaveType, byYear: newByYear, policy });
     if (!reserve.ok) {
-      await reservePendingBalance({ clinicId, staffId: req.user._id, leaveType: existing.leaveType, byYear: oldByYear, policy });
+      await reservePendingBalance({ owner_id, staffId: req.user._id, leaveType: existing.leaveType, byYear: oldByYear, policy });
       return res.status(400).json({ success: false, message: `Insufficient ${leaveType} leave balance` });
     }
 
@@ -405,7 +421,7 @@ exports.editLeave = async (req, res) => {
     await existing.save();
 
     await recordAuditLog({
-      clinicId,
+      owner_id,
       entityType: 'LEAVE_REQUEST',
       entityId: existing._id,
       targetUserId: req.user._id,
@@ -428,33 +444,33 @@ exports.editLeave = async (req, res) => {
  */
 exports.cancelLeave = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    const owner_id = req.owner_id;
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid leave request ID' });
     }
-    const existing = await LeaveRequest.findOne({ _id: req.params.id, clinicId });
+    const existing = await LeaveRequest.findOne({ _id: req.params.id, owner_id });
     if (!existing) return res.status(404).json({ success: false, message: 'Leave request not found' });
 
-    const policy = await getOrCreatePolicy(clinicId);
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     const isOwner = String(existing.staffId) === String(req.user._id);
-    if (!isOwner && !caps.isAdmin) {
+    if (!isOwner && !caps.isFounder) {
       return res.status(403).json({ success: false, message: 'Not authorized to cancel this leave request' });
     }
 
     if (existing.status === 'PENDING') {
       const updated = await LeaveRequest.findOneAndUpdate(
-        { _id: existing._id, clinicId, status: 'PENDING' },
-        { $set: { status: 'CANCELLED', reviewedBy: req.user._id, reviewedAt: new Date() } },
+        { _id: existing._id, owner_id, status: 'PENDING' },
+        { SET: { status: 'CANCELLED', reviewedBy: req.user._id, reviewedAt: new Date() } },
         { returnDocument: 'after' }
       );
       if (!updated) return res.status(409).json({ success: false, message: 'Leave request status changed' });
 
       const byYear = groupDaysByYear(existing.workingDates, existing.durationMode);
-      await releasePendingBalance({ clinicId, staffId: existing.staffId, leaveType: existing.leaveType, byYear });
+      await releasePendingBalance({ owner_id, staffId: existing.staffId, leaveType: existing.leaveType, byYear });
 
       await recordAuditLog({
-        clinicId,
+        owner_id,
         entityType: 'LEAVE_REQUEST',
         entityId: existing._id,
         targetUserId: existing.staffId,
@@ -473,8 +489,8 @@ exports.cancelLeave = async (req, res) => {
         return res.status(409).json({ success: false, message: 'Cannot cancel an approved leave that has already started' });
       }
       const updated = await LeaveRequest.findOneAndUpdate(
-        { _id: existing._id, clinicId, status: 'APPROVED' },
-        { $set: { status: 'CANCELLED', reviewedBy: req.user._id, reviewedAt: new Date() } },
+        { _id: existing._id, owner_id, status: 'APPROVED' },
+        { SET: { status: 'CANCELLED', reviewedBy: req.user._id, reviewedAt: new Date() } },
         { returnDocument: 'after' }
       );
       if (!updated) return res.status(409).json({ success: false, message: 'Leave request status changed' });
@@ -482,25 +498,25 @@ exports.cancelLeave = async (req, res) => {
       const byYear = groupDaysByYear(existing.workingDates, existing.durationMode);
       for (const [year, days] of byYear.entries()) {
         await LeaveBalance.updateOne(
-          { clinicId, staffId: existing.staffId, year },
-          { $inc: { [`used.${existing.leaveType}`]: -days } }
+          { owner_id, staffId: existing.staffId, year },
+          { INCREMENT: { [`used.${existing.leaveType}`]: -days } }
         );
       }
 
       // Clean up un-punched ON_LEAVE placeholders and detach half-day references
       await Attendance.deleteMany({
-        clinicId,
+        owner_id,
         staffId: existing.staffId,
         leaveRequestId: existing._id,
         clockIn: null,
       });
       await Attendance.updateMany(
-        { clinicId, staffId: existing.staffId, leaveRequestId: existing._id },
-        { $set: { leaveRequestId: null, leavePortion: 'NONE' } }
+        { owner_id, staffId: existing.staffId, leaveRequestId: existing._id },
+        { SET: { leaveRequestId: null, leavePortion: 'NONE' } }
       );
 
       await createNotifications([{
-        clinicId,
+        owner_id,
         userId: existing.staffId,
         type: 'LEAVE_CANCELLED',
         title: 'Approved leave cancelled',
@@ -510,7 +526,7 @@ exports.cancelLeave = async (req, res) => {
       }]);
 
       await recordAuditLog({
-        clinicId,
+        owner_id,
         entityType: 'LEAVE_REQUEST',
         entityId: existing._id,
         targetUserId: existing.staffId,
@@ -536,14 +552,14 @@ exports.cancelLeave = async (req, res) => {
  */
 exports.listLeaves = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canApproveLeave && !caps.canViewTeamAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to review team leave requests' });
     }
 
-    const query = { clinicId };
+    const query = { owner_id };
     if (req.query.status !== undefined) {
       if (typeof req.query.status !== 'string' || !LEAVE_STATUSES.includes(req.query.status)) {
         return res.status(400).json({ success: false, message: 'Invalid leave status filter' });
@@ -557,16 +573,16 @@ exports.listLeaves = async (req, res) => {
       query.leaveType = req.query.leaveType;
     }
     if (req.query.staffId) {
-      if (!mongoose.isValidObjectId(req.query.staffId)) return res.status(400).json({ success: false, message: 'Invalid staffId' });
+      if (!validId(req.query.staffId)) return res.status(400).json({ success: false, message: 'Invalid staffId' });
       query.staffId = req.query.staffId;
     }
 
-    // Permitted Doctors only see STAFF requests (not ADMIN/DOCTOR requests)
-    if (!caps.isAdmin) {
-      const staffIds = await User.distinct('_id', { clinicId, role: 'STAFF', isDeleted: { $ne: true } });
+    // Permitted Doctors only see Staff requests (not Owner/Doctor requests)
+    if (!caps.isFounder) {
+      const staffIds = await User.distinct('_id', { owner_id, role: 'Staff', isDeleted: { NE: true } });
       query.staffId = query.staffId
-        ? (staffIds.some((id) => String(id) === String(query.staffId)) ? query.staffId : new mongoose.Types.ObjectId())
-        : { $in: staffIds };
+        ? (staffIds.some((id) => String(id) === String(query.staffId)) ? query.staffId : newId())
+        : { IN: staffIds };
     }
 
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
@@ -574,25 +590,26 @@ exports.listLeaves = async (req, res) => {
 
     const [requests, count, pendingCount, totalActiveTeam, activeLeaves] = await Promise.all([
       LeaveRequest.find(query)
-        .populate('staffId', 'staffname firstName lastName email role department')
-        .populate('reviewedBy', 'staffname email role')
+        .include('staffId', 'staffname firstName lastName email role department')
+        .include('reviewedBy', 'staffname email role')
         .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
-      LeaveRequest.countDocuments(query),
-      LeaveRequest.countDocuments({ ...query, status: 'PENDING' }),
-      User.countDocuments({
-        clinicId,
-        role: { $in: ['DOCTOR', 'STAFF'] },
+      LeaveRequest.count(query),
+      LeaveRequest.count({ ...query, status: 'PENDING' }),
+      User.count({
+        owner_id,
+        role: { IN: ['Doctor', 'Staff'] },
         isActive: true,
-        isDeleted: { $ne: true },
+        isDeleted: { NE: true },
       }),
-      LeaveRequest.find({ clinicId, status: { $in: ['PENDING', 'APPROVED'] } })
+      LeaveRequest.find({ owner_id, status: { IN: ['PENDING', 'APPROVED'] } })
         .select('_id staffId workingDates status')
         .lean(),
     ]);
 
+    await includeProof(requests, req);
     const enriched = requests.map((r) => {
       const sid = String(r.staffId?._id || r.staffId);
       const overlapStaff = new Set();
@@ -643,17 +660,17 @@ exports.listLeaves = async (req, res) => {
  */
 async function processLeaveDecision(req, res, decision) {
   try {
-    const clinicId = req.clinicId;
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    const owner_id = req.owner_id;
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid leave request ID' });
     }
-    const policy = await getOrCreatePolicy(clinicId);
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canApproveLeave) {
       return res.status(403).json({ success: false, message: 'Not authorized to approve or reject leave requests' });
     }
 
-    const existing = await LeaveRequest.findOne({ _id: req.params.id, clinicId });
+    const existing = await LeaveRequest.findOne({ _id: req.params.id, owner_id });
     if (!existing) return res.status(404).json({ success: false, message: 'Leave request not found' });
 
     // Strict self-approval prevention
@@ -661,10 +678,10 @@ async function processLeaveDecision(req, res, decision) {
       return res.status(403).json({ success: false, message: 'You cannot approve or reject your own leave request' });
     }
 
-    // Permitted Doctors can only approve/reject STAFF requests
-    if (!caps.isAdmin) {
-      const targetUser = await User.findOne({ _id: existing.staffId, clinicId }).select('role').lean();
-      if (!targetUser || targetUser.role !== 'STAFF') {
+    // Permitted Doctors can only approve/reject Staff requests
+    if (!caps.isFounder) {
+      const targetUser = await User.findOne({ _id: existing.staffId, owner_id }).select('role').lean();
+      if (!targetUser || targetUser.role !== 'Staff') {
         return res.status(403).json({ success: false, message: 'Doctors can only review staff leave requests' });
       }
     }
@@ -678,11 +695,20 @@ async function processLeaveDecision(req, res, decision) {
       return res.status(400).json({ success: false, message: 'Rejection reason is required' });
     }
 
+    const days = { owner_id, staffId: existing.staffId, date: { IN: existing.workingDates } };
+    const fullDay = existing.durationMode !== 'HALF_DAY';
+    const conflict = () => res.status(409).json({
+      success: false, message: 'Attendance already recorded. Review the worked dates before approving full-day leave.',
+    });
+    if (decision === 'APPROVED' && fullDay && await Attendance.exists({
+      ...days, OR: [{ clockIn: { NE: null } }, { clockOut: { NE: null } }, { durationMinutes: { GT: 0 } }],
+    })) return conflict();
+
     // Atomic transition from PENDING to APPROVED/REJECTED
     const updated = await LeaveRequest.findOneAndUpdate(
-      { _id: existing._id, clinicId, status: 'PENDING' },
+      { _id: existing._id, owner_id, status: 'PENDING', updatedAt: existing.updatedAt },
       {
-        $set: {
+        SET: {
           status: decision,
           reviewedBy: req.user._id,
           reviewedAt: new Date(),
@@ -697,12 +723,49 @@ async function processLeaveDecision(req, res, decision) {
 
     const byYear = groupDaysByYear(existing.workingDates, existing.durationMode);
     if (decision === 'APPROVED') {
+      // Claim dates before debiting balances. A concurrent punch must never be overwritten.
+      const claimed = [];
+      try {
+        for (const date of existing.workingDates) {
+          const key = { owner_id, staffId: existing.staffId, date };
+          const guard = fullDay ? { clockIn: null, clockOut: null, durationMinutes: { IN: [null, 0] } } : {};
+          const previous = await Attendance.findOneAndUpdate(
+            { ...key, ...guard },
+            {
+              SET: {
+                leaveRequestId: existing._id,
+                leavePortion: fullDay ? 'FULL' : existing.halfDaySession,
+                status: 'ON_LEAVE',
+              },
+              ON_INSERT: { shiftTimezone: policy.timezone, note: `Approved ${existing.leaveType} leave` },
+            },
+            { upsert: true, returnDocument: 'before', runValidators: true }
+          ).lean();
+          claimed.push({ key, previous });
+          if (!fullDay && previous?.clockIn) {
+            await Attendance.updateOne({ ...key, leaveRequestId: existing._id }, { SET: { status: 'HALF_DAY' } });
+          }
+        }
+      } catch (err) {
+        // The unique clinic/staff/date index rejects an upsert racing a clock-in.
+        for (const { key, previous } of claimed) {
+          const owned = { ...key, leaveRequestId: existing._id };
+          if (!previous) await Attendance.deleteOne({ ...owned, clockIn: null, clockOut: null });
+          else await Attendance.updateOne(owned, { SET: {
+            status: previous.status, leavePortion: previous.leavePortion, leaveRequestId: previous.leaveRequestId,
+          } });
+        }
+        await LeaveRequest.updateOne({ _id: existing._id, owner_id, status: decision, reviewedAt: updated.reviewedAt },
+          { SET: { status: 'PENDING', reviewedBy: null, reviewedAt: null, reviewComment: '' } });
+        if (err.code === 11000) return conflict();
+        throw err;
+      }
       for (const [year, days] of byYear.entries()) {
-        await getOrCreateLeaveBalance({ clinicId, staffId: existing.staffId, year, policy });
+        await getOrCreateLeaveBalance({ owner_id, staffId: existing.staffId, year, policy });
         await LeaveBalance.updateOne(
-          { clinicId, staffId: existing.staffId, year },
+          { owner_id, staffId: existing.staffId, year },
           {
-            $inc: {
+            INCREMENT: {
               [`pending.${existing.leaveType}`]: -days,
               [`used.${existing.leaveType}`]: days,
             },
@@ -710,41 +773,12 @@ async function processLeaveDecision(req, res, decision) {
         );
       }
 
-      // Sync Attendance records for approved working dates
-      const portion = existing.durationMode === 'HALF_DAY' ? existing.halfDaySession : 'FULL';
-      for (const dateStr of existing.workingDates) {
-        const dayAtt = await Attendance.findOne({ clinicId, staffId: existing.staffId, date: dateStr });
-        if (dayAtt && dayAtt.clockIn && portion !== 'FULL') {
-          dayAtt.leaveRequestId = existing._id;
-          dayAtt.leavePortion = portion;
-          dayAtt.status = 'HALF_DAY';
-          await dayAtt.save();
-        } else {
-          await Attendance.findOneAndUpdate(
-            { clinicId, staffId: existing.staffId, date: dateStr },
-            {
-              $set: {
-                status: 'ON_LEAVE',
-                leaveRequestId: existing._id,
-                leavePortion: portion,
-                clockIn: null,
-                clockOut: null,
-                durationMinutes: null,
-                missedCheckoutFlag: false,
-                shiftTimezone: policy.timezone,
-                note: `Approved ${existing.leaveType} leave`,
-              },
-            },
-            { upsert: true, runValidators: true }
-          );
-        }
-      }
     } else {
-      await releasePendingBalance({ clinicId, staffId: existing.staffId, leaveType: existing.leaveType, byYear });
+      await releasePendingBalance({ owner_id, staffId: existing.staffId, leaveType: existing.leaveType, byYear });
     }
 
     await createNotifications([{
-      clinicId,
+      owner_id,
       userId: existing.staffId,
       type: decision === 'APPROVED' ? 'LEAVE_APPROVED' : 'LEAVE_REJECTED',
       title: `Leave ${decision === 'APPROVED' ? 'approved' : 'rejected'}`,
@@ -756,7 +790,7 @@ async function processLeaveDecision(req, res, decision) {
     }]);
 
     await recordAuditLog({
-      clinicId,
+      owner_id,
       entityType: 'LEAVE_REQUEST',
       entityId: existing._id,
       targetUserId: existing.staffId,
@@ -786,8 +820,8 @@ exports.rejectLeave = (req, res) => processLeaveDecision(req, res, 'REJECTED');
  */
 exports.getLeaveCalendar = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canViewTeamAttendance && !caps.canApproveLeave) {
       return res.status(403).json({ success: false, message: 'Not authorized to view team leave calendar' });
@@ -805,19 +839,19 @@ exports.getLeaveCalendar = async (req, res) => {
 
     const [leaves, holidays, totalTeam] = await Promise.all([
       LeaveRequest.find({
-        clinicId,
-        status: { $in: ['APPROVED', 'PENDING'] },
-        startDate: { $lte: to },
-        endDate: { $gte: from },
+        owner_id,
+        status: { IN: ['APPROVED', 'PENDING'] },
+        startDate: { LTE: to },
+        endDate: { GTE: from },
       })
-        .populate('staffId', 'staffname email role department')
+        .include('staffId', 'staffname email role department')
         .lean(),
-      Holiday.find({ clinicId, isActive: true, date: { $gte: from, $lte: to } }).lean(),
-      User.countDocuments({
-        clinicId,
-        role: { $in: ['DOCTOR', 'STAFF'] },
+      Holiday.find({ owner_id, isActive: true, date: { GTE: from, LTE: to } }).lean(),
+      User.count({
+        owner_id,
+        role: { IN: ['Doctor', 'Staff'] },
         isActive: true,
-        isDeleted: { $ne: true },
+        isDeleted: { NE: true },
       }),
     ]);
 
@@ -857,8 +891,8 @@ exports.getLeaveCalendar = async (req, res) => {
  */
 exports.getLeaveReports = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canExportReports) {
       return res.status(403).json({ success: false, message: 'Not authorized to view leave reports' });
@@ -869,8 +903,8 @@ exports.getLeaveReports = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid year' });
     }
 
-    const balances = await LeaveBalance.find({ clinicId, year })
-      .populate('staffId', 'staffname email role department')
+    const balances = await LeaveBalance.find({ owner_id, year })
+      .include('staffId', 'staffname email role department')
       .lean();
     const data = balances.map((b) => ({
       staffId: b.staffId?._id || b.staffId,
@@ -892,8 +926,8 @@ exports.getLeaveReports = async (req, res) => {
  */
 exports.exportLeaves = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canExportReports) {
       return res.status(403).json({ success: false, message: 'Not authorized to export leave reports' });
@@ -904,7 +938,7 @@ exports.exportLeaves = async (req, res) => {
       return res.status(400).json({ success: false, message: 'format must be csv or xlsx' });
     }
 
-    const query = { clinicId };
+    const query = { owner_id };
     if (req.query.status) {
       if (!LEAVE_STATUSES.includes(req.query.status)) {
         return res.status(400).json({ success: false, message: 'Invalid leave status filter' });
@@ -913,11 +947,14 @@ exports.exportLeaves = async (req, res) => {
     }
 
     const rowsData = await LeaveRequest.find(query)
-      .populate('staffId', 'staffname email role department')
-      .populate('reviewedBy', 'staffname email')
+      .include('staffId', 'staffname email role department')
+      .include('reviewedBy', 'staffname email')
       .sort({ createdAt: -1 })
-      .limit(5000)
+      .limit(5001)
       .lean();
+    if (rowsData.length > 5000) {
+      return res.status(413).json({ success: false, message: 'More than 5000 records. Narrow the leave filters.' });
+    }
 
     const headers = ['Staff Name', 'Email', 'Department', 'Type', 'Mode', 'Start Date', 'End Date', 'Days', 'Status', 'Reason', 'Reviewed By', 'Comment'];
     const rows = rowsData.map((r) => [

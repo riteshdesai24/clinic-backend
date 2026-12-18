@@ -6,16 +6,17 @@ const createAttachmentController = require('../controllers/recordAttachment.cont
 const { protect, allowRoles } = require('../middlewares/auth');
 const attachments = createAttachmentController(Appointment, 'appointment');
 
-r.post('/', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), c.create);   // Create
-r.get('/calendar', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), c.getCalendar);
-r.post('/:id/attachments', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachmentUpload, attachments.upload);
-r.get('/:id/attachments', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.list);
-r.get('/:id/attachments/:attachmentId', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.download);
-r.get('/:id/attachments/:attachmentId/preview', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.preview);
-r.delete('/:id/attachments/:attachmentId', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.remove);
-r.get('/', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), c.getAll);   // List
-r.get('/:id', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), c.getById);  // Detail  ← must stay after r.get('/')
-r.put('/:id', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), c.update);   // Update
-r.delete('/:id', protect, allowRoles('ADMIN'), c.remove); // Soft-delete (cancel)
+r.post('/', protect, allowRoles('Owner', 'Staff', 'Doctor'), c.create);   // Create
+r.get('/calendar', protect, allowRoles('Owner', 'Staff', 'Doctor'), c.getCalendar);
+r.post('/:id/attachments', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachmentUpload, attachments.upload);
+r.get('/:id/attachments', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachments.list);
+r.get('/:id/attachments/:attachmentId', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachments.download);
+r.get('/:id/attachments/:attachmentId/preview', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachments.preview);
+r.delete('/:id/attachments/:attachmentId', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachments.remove);
+r.get('/', protect, allowRoles('Owner', 'Staff', 'Doctor'), c.getAll);   // List
+r.get('/:id', protect, allowRoles('Owner', 'Staff', 'Doctor'), c.getById);  // Detail  ← must stay after r.get('/')
+r.patch('/:id', protect, allowRoles('Owner','Doctor'), c.update);
+r.put('/:id', protect, allowRoles('Owner', 'Staff', 'Doctor'), c.update);   // Update
+r.delete('/:id', protect, allowRoles('Owner'), c.remove); // Soft-delete (cancel)
 
 module.exports = r;

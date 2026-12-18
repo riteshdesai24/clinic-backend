@@ -1,6 +1,6 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const MedicineSchema = new mongoose.Schema(
+const MedicineSchema = new Table(
   {
     name: { type: String, required: true, trim: true },
     dosage: { type: String, trim: true },    // e.g. "500mg"
@@ -10,10 +10,10 @@ const MedicineSchema = new mongoose.Schema(
   { _id: false }
 );
 
-const RecordedTreatmentSchema = new mongoose.Schema(
+const RecordedTreatmentSchema = new Table(
   {
     treatmentMasterId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'TreatmentType',
       required: true
     },
@@ -25,38 +25,39 @@ const RecordedTreatmentSchema = new mongoose.Schema(
   { _id: false }
 );
 
-const TreatmentSchema = new mongoose.Schema(
+const TreatmentSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User', // ✅ ADMIN user = clinic
+    enteredBy: { type: Id, immutable: true },
+    owner_id: {
+      type: Id,
+      ref: 'User', // ✅ Owner user = clinic
       required: true,
       index: true
     },
 
     appointmentId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'Appointment',
       required: true,
       index: true
     },
 
     patientId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'Patient',
       required: true,
       index: true
     },
 
     doctorId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User', // ✅ DOCTOR user
+      type: Id,
+      ref: 'User', // ✅ Doctor user
       required: true,
       index: true
     },
 
     treatmentMasterId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'TreatmentType'
     },
 
@@ -98,4 +99,4 @@ const TreatmentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-module.exports = mongoose.model('Treatment', TreatmentSchema);
+module.exports = define('Treatment', TreatmentSchema);

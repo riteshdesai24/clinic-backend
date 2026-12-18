@@ -1,37 +1,37 @@
-const { clinicAdminRoles } = require('../utils/clinicAdminRoles');
-const mongoose = require('mongoose');
+const { clinicFounderRoles } = require('../utils/clinicFounderRoles');
+const { Table, define, Id } = require('../db/model');
 
 const { days, timeFields, timePattern } = require('../utils/userProfileFields');
 
-const WorkingDaySchema = new mongoose.Schema({
+const WorkingDaySchema = new Table({
   working: { type: Boolean, required: true },
   ...Object.fromEntries(timeFields.map((field) => [field, { type: String, match: timePattern }]))
 }, { _id: false });
 
-const WorkingWeekSchema = new mongoose.Schema(
+const WorkingWeekSchema = new Table(
   Object.fromEntries(days.map((day) => [day, WorkingDaySchema])),
   { _id: false }
 );
 
-const SpecialWorkingHoursSchema = new mongoose.Schema({
+const SpecialWorkingHoursSchema = new Table({
   enabled: { type: Boolean, default: false },
   workingHours: WorkingWeekSchema
 }, { _id: false });
 
-const UserSchema = new mongoose.Schema(
+const UserSchema = new Table(
   {
-    // For STAFF and DOCTOR — points to the ADMIN user's _id
-    // For ADMIN — null/undefined
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',  // ✅ self-reference to User (ADMIN), not Clinic
+    // For Staff and Doctor — points to the Owner user's _id
+    // For Owner — null/undefined
+    owner_id: { required:true, immutable:true,
+      type: Id,
+      ref: 'User',  // ✅ self-reference to User (Owner), not Clinic
       index: true
     },
 
-    // Link to the dedicated Clinic document. `clinicId` remains the user-based
+    // Link to the dedicated Clinic document. `owner_id` remains the user-based
     // tenant scope used by existing clinic data and APIs.
     clinicRecordId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'Clinic',
       index: true
     },
@@ -63,7 +63,6 @@ const UserSchema = new mongoose.Schema(
     phoneCountryCode: { type: String, trim: true },
     phone2CountryCode: { type: String, trim: true },
     workEmail: { type: String, trim: true, lowercase: true },
-    profileRole: { type: String, trim: true },
     isConsultant: { type: Boolean, default: false },
     isOrthodontist: { type: Boolean, default: false },
     isTeleCaller: { type: Boolean, default: false },
@@ -101,7 +100,7 @@ const UserSchema = new mongoose.Schema(
     username: { type: String, trim: true },
     whatsapp: { type: String, trim: true },
     website: { type: String, trim: true },
-    accessMatrix: { type: mongoose.Schema.Types.Mixed },
+    accessMatrix: { type: Object, default: require('../utils/accessMatrix').defaultRights },
     accessLevel: { type: String, trim: true },
     accountStatus: { type: String, trim: true },
 
@@ -113,11 +112,11 @@ const UserSchema = new mongoose.Schema(
 
     role: {
       type: String,
-      enum: [...clinicAdminRoles, 'STAFF', 'DOCTOR'],
-      default: 'ADMIN'
+      enum: [...clinicFounderRoles, 'Staff', 'Doctor'],
+      required: true
     },
 
-    // Only meaningful on ADMIN users
+    // Only meaningful on Owner users
     plan: {
       type: String,
       enum: ['FREE', 'SILVER', 'GOLD', 'BRONZE', 'PLATINUM'],
@@ -141,7 +140,7 @@ const UserSchema = new mongoose.Schema(
       url: { type: String, trim: true }
     }],
 
-    // Only meaningful on ADMIN users
+    // Only meaningful on Owner users
     clinicName: {
       type: String,
       trim: true
@@ -153,9 +152,9 @@ const UserSchema = new mongoose.Schema(
     country: { type: String, trim: true },
     state: { type: String, trim: true },
     city: { type: String, trim: true },
-    countryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Country', default: null },
-    stateId: { type: mongoose.Schema.Types.ObjectId, ref: 'State', default: null },
-    cityId: { type: mongoose.Schema.Types.ObjectId, ref: 'City', default: null },
+    countryId: { type: Id, ref: 'Country', default: null },
+    stateId: { type: Id, ref: 'State', default: null },
+    cityId: { type: Id, ref: 'City', default: null },
     pincode: { type: String, trim: true },
 
     logoContentType: {
@@ -200,14 +199,11 @@ const UserSchema = new mongoose.Schema(
 
 UserSchema.index(
   { phone: 1 },
-  { unique: true, partialFilterExpression: { role: 'ADMIN', phone: { $type: 'string' } } }
+  { unique: true, when: "role IN ('Owner','Owner and Doctor')" }
 );
 UserSchema.index(
   { email: 1 },
-  { unique: true, partialFilterExpression: { email: { $type: 'string' } } }
+  { unique: true }
 );
 
-// Keep both original identifiers reserved even after profile changes.
-UserSchema.index({ trialKeys: 1 }, { unique: true, sparse: true });
-
-module.exports = mongoose.model('User', UserSchema);
+module.exports = define('User', UserSchema);

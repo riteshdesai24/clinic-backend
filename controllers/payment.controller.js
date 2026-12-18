@@ -17,14 +17,14 @@ exports.createOrder = async (req, res) => {
     const plan = await Plan.findOne({ name: planName });
     if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
     if (!Number.isSafeInteger(plan.price) || plan.price <= 0) return res.status(400).json({ success: false, message: 'Selected plan cannot be purchased' });
-    if (!req.clinicId) return res.status(400).json({ success: false, message: 'Clinic is missing from the authenticated account' });
+    if (!req.owner_id) return res.status(400).json({ success: false, message: 'Clinic is missing from the authenticated account' });
     const amount = plan.price * 100;
     if (!Number.isSafeInteger(amount)) return res.status(400).json({ success: false, message: 'Plan price is invalid' });
     // Razorpay limits receipt IDs to 40 characters.
     const receipt = `sub_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
     const order = await razorpay.orders.create({ amount, currency: 'INR', receipt });
     await Payment.create({
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       plan: plan.name,
       durationMonths: plan.durationMonths,
       orderId: order.id,
@@ -55,7 +55,7 @@ exports.verifyPayment = async (req, res) => {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
     if (![razorpay_order_id, razorpay_payment_id, razorpay_signature].every(v => typeof v === 'string' && v)
         || !/^[a-f0-9]{64}$/i.test(razorpay_signature)) return res.status(400).json({ success: false, message: 'Payment verification fields are required' });
-    const payment = await Payment.findOne({ orderId: razorpay_order_id, clinicId: req.clinicId });
+    const payment = await Payment.findOne({ orderId: razorpay_order_id, owner_id: req.owner_id });
     if (!payment) return res.status(404).json({ success: false, message: 'Payment order not found' });
     const expected = crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest('hex');
     const a = Buffer.from(expected, 'hex');
@@ -115,10 +115,10 @@ exports.history = async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-    const query = { clinicId: req.clinicId };
+    const query = { owner_id: req.owner_id };
     const [data, count] = await Promise.all([
       Payment.find(query).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit),
-      Payment.countDocuments(query)
+      Payment.count(query)
     ]);
     return res.json({ success: true, page, limit, count, totalPages: Math.ceil(count / limit), data });
   } catch (error) {

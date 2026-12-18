@@ -2,7 +2,8 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const mongoose = require('mongoose');
+const Attachment = require('../models/Attachment');
+let pool;
 
 const uploadDirectory = path.resolve(process.env.DOCUMENT_UPLOAD_DIR || path.join(__dirname, '..', 'uploads', 'documents'));
 
@@ -21,11 +22,9 @@ const extensionFor = (contentType) => ({
 }[contentType] || '.bin');
 
 const run = async () => {
-  mongoose.set('autoIndex', false);
-  await mongoose.connect(process.env.MONGO_URI || process.env.MONGODB_URI);
+  pool = await require('../db/mysql').connect();
   fs.mkdirSync(uploadDirectory, { recursive: true });
-  const attachments = mongoose.connection.collection('attachments');
-  const cursor = attachments.find({ content: { $exists: true }, storageKey: { $exists: false } });
+  const cursor = await Attachment.find({ content: { NE: null }, storageKey: null }).select('+content');
   let migrated = 0;
 
   for await (const attachment of cursor) {
@@ -33,9 +32,9 @@ const run = async () => {
     const binary = attachment.content?.value ? attachment.content.value(true) : attachment.content;
     await fs.promises.writeFile(path.join(uploadDirectory, storageKey), Buffer.from(binary));
     try {
-      await attachments.updateOne(
-        { _id: attachment._id, storageKey: { $exists: false } },
-        { $set: { storageKey }, $unset: { content: '' } }
+      await Attachment.updateOne(
+        { _id: attachment._id, storageKey: null },
+        { SET: { storageKey }, CLEAR: { content: '' } }
       );
       migrated += 1;
     } catch (error) {
@@ -52,4 +51,4 @@ run()
     console.error('Attachment disk migration failed:', error.message);
     process.exitCode = 1;
   })
-  .finally(async () => mongoose.disconnect());
+  .finally(async () => pool?.end());

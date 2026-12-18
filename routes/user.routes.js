@@ -6,11 +6,11 @@ const { protect, allowRoles } = require('../middlewares/auth');
 router.use(protect);
 
 router.get('/me', currentUserController.getCurrentUser);
-router.post('/', allowRoles('ADMIN'), controller.createStaff);
-router.get('/autocomplete', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), controller.autocomplete);
-router.get('/', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), controller.listStaff);
-router.get('/:id', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), controller.getStaffById);
-router.put('/:id', allowRoles('ADMIN'), controller.updateStaff);
-router.delete('/:id', allowRoles('ADMIN'), controller.deleteStaff);
+router.post('/', allowRoles('Owner'), controller.createStaff);
+router.get('/autocomplete', allowRoles('Owner', 'Staff', 'Doctor'), controller.autocomplete);
+router.get('/', allowRoles('Owner', 'Staff', 'Doctor'), controller.listStaff);
+router.get('/:id', allowRoles('Owner', 'Staff', 'Doctor'), controller.getStaffById);
+router.put('/:id', allowRoles('Owner'), controller.updateStaff);
+router.delete('/:id', allowRoles('Owner'), controller.deleteStaff);
 
 module.exports = router;

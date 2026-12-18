@@ -2,7 +2,7 @@ const router = require('express').Router();
 const controller = require('../controllers/leavePolicy.controller');
 const { protect, allowRoles } = require('../middlewares/auth');
 
-router.use(protect, allowRoles('ADMIN', 'ADMIN_DOCTOR', 'DOCTOR', 'STAFF'));
+router.use(protect, allowRoles('Owner', 'Owner and Doctor', 'Doctor', 'Staff'));
 
 router.get('/', controller.listHolidays);
 router.post('/', controller.createHoliday);

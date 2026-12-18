@@ -6,7 +6,7 @@ const STAFF_FIELDS = [
   'qualifications', 'yearsExperience', 'education', 'certifications', 'profession',
   'department', 'position', 'consultationFee', 'professionalBio', 'employmentType',
   'joiningDate', 'employeeId', 'employmentStatus', 'username', 'accessLevel',
-  'accountStatus', 'profileRole'
+  'accountStatus'
 ];
 
 const readTeamMemberFields = (body) => {

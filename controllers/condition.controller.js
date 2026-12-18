@@ -1,5 +1,5 @@
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const Condition = require('../models/Condition');
 
 const types = ['MEDICAL', 'DENTAL'];
@@ -19,7 +19,7 @@ exports.create = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid status' });
     }
     const condition = await Condition.create({
-      clinicId: req.clinicId, name: name.trim(), description: description?.trim(), type, status: status || 'ACTIVE'
+      owner_id: req.owner_id, name: name.trim(), description: description?.trim(), type, status: status || 'ACTIVE'
     });
     return res.status(201).json({ success: true, data: condition });
   } catch (err) {
@@ -33,7 +33,7 @@ exports.getAll = async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-    const query = { clinicId: req.clinicId };
+    const query = { owner_id: req.owner_id };
     if (req.query.type) {
       if (!types.includes(req.query.type)) return res.status(400).json({ success: false, message: 'Invalid condition type' });
       query.type = req.query.type;
@@ -45,13 +45,13 @@ exports.getAll = async (req, res) => {
       query.status = req.query.status;
     }
     const { term, regex } = parseAutocompleteQuery(req.query);
-    if (term) query.$or = ['name', 'description', 'status'].map(field => ({ [field]: regex }));
+    if (term) query.OR = ['name', 'description', 'status'].map(field => ({ [field]: regex }));
     const [data, count] = await Promise.all([
       Condition.find(query)
         .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
         .limit(limit),
-      Condition.countDocuments(query)
+      Condition.count(query)
     ]);
     return res.json({
       success: true,
@@ -68,8 +68,8 @@ exports.getAll = async (req, res) => {
 
 exports.getById = async (req, res) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid condition ID' });
-    const condition = await Condition.findOne({ _id: req.params.id, clinicId: req.clinicId });
+    if (!validId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid condition ID' });
+    const condition = await Condition.findOne({ _id: req.params.id, owner_id: req.owner_id });
     if (!condition) return res.status(404).json({ success: false, message: 'Condition not found' });
     return res.json({ success: true, data: condition });
   } catch (err) {
@@ -79,7 +79,7 @@ exports.getById = async (req, res) => {
 
 exports.update = async (req, res) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid condition ID' });
+    if (!validId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid condition ID' });
     const { name, description, status } = req.body;
     if (status !== undefined && (typeof status !== 'string' || !statuses.includes(status))) {
       return res.status(400).json({ success: false, message: 'Invalid status' });
@@ -98,7 +98,7 @@ exports.update = async (req, res) => {
     if (!Object.keys(updates).length) {
       return res.status(400).json({ success: false, message: 'No updatable fields provided' });
     }
-    const condition = await Condition.findOneAndUpdate({ _id: req.params.id, clinicId: req.clinicId }, updates, { returnDocument: 'after', runValidators: true });
+    const condition = await Condition.findOneAndUpdate({ _id: req.params.id, owner_id: req.owner_id }, updates, { returnDocument: 'after', runValidators: true });
     if (!condition) return res.status(404).json({ success: false, message: 'Condition not found' });
     return res.json({ success: true, data: condition });
   } catch (err) {
@@ -110,8 +110,8 @@ exports.update = async (req, res) => {
 
 exports.remove = async (req, res) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid condition ID' });
-    const condition = await Condition.findOneAndDelete({ _id: req.params.id, clinicId: req.clinicId });
+    if (!validId(req.params.id)) return res.status(400).json({ success: false, message: 'Invalid condition ID' });
+    const condition = await Condition.findOneAndDelete({ _id: req.params.id, owner_id: req.owner_id });
     if (!condition) return res.status(404).json({ success: false, message: 'Condition not found' });
     return res.json({ success: true, message: 'Condition deleted successfully' });
   } catch (err) {

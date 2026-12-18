@@ -1,9 +1,9 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const AttendanceAuditLogSchema = new mongoose.Schema(
+const AttendanceAuditLogSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       index: true,
@@ -14,17 +14,17 @@ const AttendanceAuditLogSchema = new mongoose.Schema(
       required: true,
     },
     entityId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       required: true,
       index: true,
     },
     targetUserId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       default: null,
     },
     actorUserId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       required: true,
     },
@@ -35,11 +35,11 @@ const AttendanceAuditLogSchema = new mongoose.Schema(
       maxlength: 80,
     },
     beforeState: {
-      type: mongoose.Schema.Types.Mixed,
+      type: Object,
       default: null,
     },
     afterState: {
-      type: mongoose.Schema.Types.Mixed,
+      type: Object,
       default: null,
     },
     reason: {
@@ -52,6 +52,6 @@ const AttendanceAuditLogSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-AttendanceAuditLogSchema.index({ clinicId: 1, createdAt: -1 });
+AttendanceAuditLogSchema.index({ owner_id: 1, createdAt: -1 });
 
-module.exports = mongoose.model('AttendanceAuditLog', AttendanceAuditLogSchema);
+module.exports = define('AttendanceAuditLog', AttendanceAuditLogSchema);

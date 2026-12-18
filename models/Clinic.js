@@ -1,9 +1,9 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const ClinicSchema = new mongoose.Schema(
+const ClinicSchema = new Table(
   {
     ownerUserId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       required: true,
       unique: true,
@@ -65,7 +65,7 @@ const ClinicSchema = new mongoose.Schema(
 
 ClinicSchema.index(
   { email: 1 },
-  { unique: true, partialFilterExpression: { email: { $type: 'string' } } }
+  { unique: true }
 );
 
-module.exports = mongoose.model('Clinic', ClinicSchema);
+module.exports = define('Clinic', ClinicSchema);

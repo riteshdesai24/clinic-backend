@@ -2,8 +2,8 @@ const { profileRoleFor } = require('./publicProfileRole');
 const clinicApiResponse = require('./clinicApiResponse');
 const { profileFields } = require('./userProfileFields');
 
-const safeAdmin = (user, clinic) => ({
-  adminId: String(user._id),
+const safeFounder = (user, clinic) => ({
+  founderId: String(user._id),
   accessMatrix: user.accessMatrix,
   ...Object.fromEntries(profileFields.map((field) => [field, user[field]])),
   profileRole: profileRoleFor(user),
@@ -23,7 +23,7 @@ const safeAdmin = (user, clinic) => ({
   deactivatedAt: user.deletedAt || undefined
 });
 
-const adminAuthResponse = ({ user, clinic, token, message }) => {
+const founderAuthResponse = ({ user, clinic, token, message }) => {
   const response = clinicApiResponse({
     user,
     clinicOwner: {
@@ -35,8 +35,8 @@ const adminAuthResponse = ({ user, clinic, token, message }) => {
     token,
     message
   });
-  const data = { ...safeAdmin(user, clinic), ...response.data };
+  const data = { ...safeFounder(user, clinic), ...response.data };
   return { ...response, user: data, data };
 };
 
-module.exports = { adminAuthResponse, safeAdmin };
+module.exports = { founderAuthResponse, safeFounder };

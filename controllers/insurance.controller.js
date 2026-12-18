@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 const Insurance = require('../models/Insurance');
 const Patient = require('../models/Patient');
@@ -93,7 +93,7 @@ const parseValue = (field, value, { strict = false } = {}) => {
     if (!VALID_STATUSES.includes(upper)) return { error: `status must be one of: ${VALID_STATUSES.join(', ')}` };
     return { value: upper };
   }
-  if (field === 'patientId' && !mongoose.isValidObjectId(str)) {
+  if (field === 'patientId' && !validId(str)) {
     return { error: 'Invalid patientId' };
   }
   return { value: str };
@@ -122,12 +122,12 @@ exports.create = async (req, res) => {
   try {
     const { data, error } = mapRowToInsurance(req.body, { strict: true });
     if (error) return res.status(400).json({ success: false, message: error });
-    if (data.patientId && !(await Patient.exists({ _id: data.patientId, clinicId: req.clinicId }))) {
+    if (data.patientId && !(await Patient.exists({ _id: data.patientId, owner_id: req.owner_id }))) {
       return res.status(404).json({ success: false, message: 'Patient not found in this clinic' });
     }
     const insurance = await Insurance.create({
       ...data,
-      clinicId: req.clinicId
+      owner_id: req.owner_id
     });
 
     return res.status(201).json({
@@ -164,15 +164,15 @@ exports.list = async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-    const query = { clinicId: req.clinicId };
+    const query = { owner_id: req.owner_id };
     const { term, regex } = parseAutocompleteQuery(req.query);
-    if (term) query.$or = ['insuranceCompany', 'insurerName', 'companyName', 'company', 'policyNumber'].map(field => ({ [field]: regex }));
+    if (term) query.OR = ['insuranceCompany', 'insuranceSubCompany', 'companyName', 'insurancePolicy', 'policyNumber'].map(field => ({ [field]: regex }));
     const [insurances, count] = await Promise.all([
       Insurance.find(query)
         .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
         .limit(limit),
-      Insurance.countDocuments(query)
+      Insurance.count(query)
     ]);
 
     return res.json({
@@ -200,10 +200,10 @@ exports.list = async (req, res) => {
  */
 exports.getById = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid insurance ID' });
     }
-    const insurance = await Insurance.findOne({ _id: req.params.id, clinicId: req.clinicId });
+    const insurance = await Insurance.findOne({ _id: req.params.id, owner_id: req.owner_id });
 
     if (!insurance) {
       return res.status(404).json({
@@ -232,7 +232,7 @@ exports.getById = async (req, res) => {
  */
 exports.update = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid insurance ID' });
     }
     const { data: updates, error } = mapRowToInsurance(req.body, { strict: true });
@@ -240,12 +240,12 @@ exports.update = async (req, res) => {
     if (!Object.keys(updates).length) {
       return res.status(400).json({ success: false, message: 'No updatable insurance fields provided' });
     }
-    if (updates.patientId && !(await Patient.exists({ _id: updates.patientId, clinicId: req.clinicId }))) {
+    if (updates.patientId && !(await Patient.exists({ _id: updates.patientId, owner_id: req.owner_id }))) {
       return res.status(404).json({ success: false, message: 'Patient not found in this clinic' });
     }
 
     const insurance = await Insurance.findOneAndUpdate(
-      { _id: req.params.id, clinicId: req.clinicId },
+      { _id: req.params.id, owner_id: req.owner_id },
       updates,
       { returnDocument: 'after', runValidators: true }
     );
@@ -284,10 +284,10 @@ exports.update = async (req, res) => {
  */
 exports.remove = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid insurance ID' });
     }
-    const insurance = await Insurance.findOneAndDelete({ _id: req.params.id, clinicId: req.clinicId });
+    const insurance = await Insurance.findOneAndDelete({ _id: req.params.id, owner_id: req.owner_id });
 
     if (!insurance) {
       return res.status(404).json({
@@ -360,11 +360,11 @@ exports.importFile = async (req, res) => {
         results.skipped += 1;
         continue;
       }
-      if (mapped.patientId && !(await Patient.exists({ _id: mapped.patientId, clinicId: req.clinicId }))) {
+      if (mapped.patientId && !(await Patient.exists({ _id: mapped.patientId, owner_id: req.owner_id }))) {
         results.errors.push({ row: rowNumber, message: 'Patient not found in this clinic' });
         continue;
       }
-      const data = { ...mapped, clinicId: req.clinicId };
+      const data = { ...mapped, owner_id: req.owner_id };
 
       const lookupField = data.policyNumber ? { policyNumber: data.policyNumber }
         : data.insurancePolicy ? { insurancePolicy: data.insurancePolicy }
@@ -373,10 +373,10 @@ exports.importFile = async (req, res) => {
 
       try {
         if (lookupField) {
-          const existing = await Insurance.findOne({ clinicId: req.clinicId, ...lookupField });
+          const existing = await Insurance.findOne({ owner_id: req.owner_id, ...lookupField });
           if (existing) {
             await Insurance.findOneAndUpdate(
-              { _id: existing._id, clinicId: req.clinicId },
+              { _id: existing._id, owner_id: req.owner_id },
               data,
               { returnDocument: 'after', runValidators: true }
             );

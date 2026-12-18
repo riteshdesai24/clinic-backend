@@ -9,28 +9,28 @@ const createAttachmentController = require('../controllers/recordAttachment.cont
 const { protect, allowRoles } = require('../middlewares/auth');
 
 const Doctor = {
-  findOne: (query) => User.findOne({ ...query, role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } })
+  findOne: (query) => User.findOne({ ...query, role: { IN: ['Doctor', 'Owner', 'Owner and Doctor'] } })
 };
 const attachments = createAttachmentController(Doctor, 'doctor');
 
 // Login required
 router.use(protect);
 
-// Clinic admins manage doctor accounts
-router.post('/', allowRoles('ADMIN'), profilePictureUpload, doctorCtrl.create);
-router.put('/:id', allowRoles('ADMIN'), profilePictureUpload, doctorCtrl.update);
-router.delete('/:id', allowRoles('ADMIN'), doctorCtrl.remove);
+// Clinic founders manage doctor accounts
+router.post('/', allowRoles('Owner','Staff'), profilePictureUpload, doctorCtrl.create);
+router.put('/:id', allowRoles('Owner'), profilePictureUpload, doctorCtrl.update);
+router.delete('/:id', allowRoles('Owner'), doctorCtrl.remove);
 
-// ADMIN + STAFF + DOCTOR can view
-router.get('/export', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), workbook.exportDoctors);
-router.post('/import', allowRoles('ADMIN'), workbook.upload, workbook.importDoctors);
-router.get('/autocomplete', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), doctorCtrl.autocomplete);
-router.post('/:id/attachments', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachmentUpload, attachments.upload);
-router.get('/:id/attachments', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.list);
-router.get('/:id/attachments/:attachmentId', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.download);
-router.get('/:id/attachments/:attachmentId/preview', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.preview);
-router.delete('/:id/attachments/:attachmentId', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.remove);
-router.get('/', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), doctorCtrl.list);
-router.get('/:id', allowRoles('ADMIN', 'STAFF', 'DOCTOR'), doctorCtrl.getById);
+// Owner + Staff + Doctor can view
+router.get('/export', allowRoles('Owner', 'Staff', 'Doctor'), workbook.exportDoctors);
+router.post('/import', allowRoles('Owner'), workbook.upload, workbook.importDoctors);
+router.get('/autocomplete', allowRoles('Owner', 'Staff', 'Doctor'), doctorCtrl.autocomplete);
+router.post('/:id/attachments', allowRoles('Owner', 'Staff', 'Doctor'), attachmentUpload, attachments.upload);
+router.get('/:id/attachments', allowRoles('Owner', 'Staff', 'Doctor'), attachments.list);
+router.get('/:id/attachments/:attachmentId', allowRoles('Owner', 'Staff', 'Doctor'), attachments.download);
+router.get('/:id/attachments/:attachmentId/preview', allowRoles('Owner', 'Staff', 'Doctor'), attachments.preview);
+router.delete('/:id/attachments/:attachmentId', allowRoles('Owner', 'Staff', 'Doctor'), attachments.remove);
+router.get('/', allowRoles('Owner', 'Staff', 'Doctor'), doctorCtrl.list);
+router.get('/:id', allowRoles('Owner', 'Staff', 'Doctor'), doctorCtrl.getById);
 
 module.exports = router;

@@ -2,16 +2,13 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
-const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server-core');
 
 Object.assign(process.env, {
   NODE_ENV: 'test', JWT_SECRET: crypto.randomBytes(32).toString('hex'),
-  FRONTEND_URL: 'https://test.invalid', MONGO_URI: 'unused',
+  FRONTEND_URL: 'https://test.invalid',
   SMTP_HOST: 'test.invalid', SMTP_USER: 'test', SMTP_PASS: 'test',
   RAZORPAY_KEY_ID: 'test', RAZORPAY_KEY_SECRET: 'test', RAZORPAY_WEBHOOK_SECRET: 'test'
 });
-delete process.env.SUPER_ADMIN_REGISTRATION_KEY;
 delete process.env.TWILIO_AUTH_TOKEN;
 const emails = [];
 require('nodemailer').createTransport = () => ({ sendMail: async message => emails.push(message) });
@@ -27,22 +24,19 @@ let db, server, base, owner, other, patient;
 const password = 'Test!Pass123';
 
 before(async () => {
-  db = await MongoMemoryServer.create();
-  await mongoose.connect(db.getUri());
-  await mongoose.model('Appointment').init();
+  db = await require('../db/testDatabase')();
   server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   base = 'http://127.0.0.1:' + server.address().port + '/api';
   const hash = await bcrypt.hash(password, 4);
   [owner, other] = await User.create(['one', 'two'].map(name => ({
-    email: name + '@example.org', role: 'ADMIN', password: hash, isActive: true
+    email: name + '@example.org', role: 'Owner', password: hash, isActive: true
   })));
-  patient = await Patient.create({ clinicId: owner._id, firstName: 'Test', lastName: 'Person', phone: '9876543210' });
+  patient = await Patient.create({ owner_id: owner._id, firstName: 'Test', lastName: 'Person', phone: '9876543210' });
 });
 after(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
-  await mongoose.disconnect();
-  await db?.stop();
+  await db?.end();
 });
 
 async function request(path, status, { method, body, auth, headers } = {}) {
@@ -64,12 +58,6 @@ test('health, missing route, malformed JSON, invalid fields and operator keys', 
   await request('/auth/login', 400, { body: { email: { $eq: owner.email }, password } });
 });
 
-test('registration is closed across all super admin aliases', async () => {
-  for (const prefix of ['/superadmin','/super-admin']) {
-    for (const path of ['/register','/auth/register']) await request(prefix + path, 403, { body: {} });
-  }
-});
-
 test('protected endpoints reject anonymous requests', async t => {
   let checked = 0;
   const source = require('node:fs').readFileSync(require.resolve('../index'), 'utf8');
@@ -80,7 +68,7 @@ test('protected endpoints reject anonymous requests', async t => {
       if (!route) continue;
       for (const verb of Object.keys(route.methods)) {
         const path = prefix + route.path.replace(/:type\([^)]+\)/g, 'countries').replace(/:\w+/g, String(patient._id));
-        if (/^\/(auth\/(login|forgot-password|reset-password)|admin\/register|super-?admin\/(auth\/)?(login|register))/.test(path)
+        if (/^\/(auth\/(login|forgot-password|reset-password)|founder\/register)/.test(path)
             || (prefix === '/plans' && verb === 'get')) continue;
         await request(path, 401, { method: verb.toUpperCase() });
         checked++;
@@ -96,20 +84,20 @@ test('clinic isolation and disabled accounts', async () => {
   await request(path, 200, { auth: token(owner) });
   await request(path, 404, { auth: token(other) });
   await request(path, 404, { auth: token(other), method: 'DELETE' });
-  const staff = await User.create({ role: 'STAFF', clinicId: owner._id, password: 'unused', isActive: true });
+  const staff = await User.create({ role: 'Staff', owner_id: owner._id, password: 'unused', isActive: true });
   const auth = token(staff);
   await request(path, 403, { auth, method: 'DELETE' });
-  for (const route of ['/staff', '/users', '/doctors', '/doctors/import']) {
+  for (const route of ['/staff', '/users', '/doctors/import']) {
     await request(route, 403, { auth, body: {} });
   }
   await User.updateOne({ _id: staff.id }, { loginEnabled: false });
   await request(path, 403, { auth });
-  await User.updateOne({ _id: staff.id }, { loginEnabled: true, clinicId: other.id });
+  await User.updateOne({ _id: staff.id }, { loginEnabled: true, INCREMENT:{tokenVersion:1} });
   await request(path, 401, { auth });
 });
 
-test('signed payment event validates order amount and rejects malformed signatures', async () => {
-  const payment = await Payment.create({ clinicId: owner.id, plan: 'FREE', amount: 500, orderId: 'order_test', status: 'CREATED' });
+test('webhook idempotency and replay validates order amount and rejects malformed signatures', async () => {
+  const payment = await Payment.create({ owner_id: owner.id, plan: 'FREE', amount: 500, orderId: 'order_test', status: 'CREATED' });
   const send = async (amount, status, suffix = '') => {
     const body = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: {
       order_id: payment.orderId, id: 'pay_test', amount, currency: 'INR'
@@ -117,10 +105,17 @@ test('signed payment event validates order amount and rejects malformed signatur
     const sig = crypto.createHmac('sha256', 'test').update(body).digest('hex');
     await request('/webhooks/razorpay', status, { body, headers: { 'x-razorpay-signature': sig + suffix } });
   };
-  await send(500, 400, 'z');
+  await send(500, 401, 'z');
   await send(1, 400);
   assert.equal((await Payment.findById(payment.id)).status, 'CREATED');
   await send(500, 200);
+  const prior=await Payment.findById(payment.id);
+  await send(500,200);
+  const replay=await Payment.findById(payment.id);
+  assert.equal(prior.__v,replay.__v);
+  assert.equal(+prior.expiresAt,+replay.expiresAt);
+  const [[count]]=await db.pool.execute('SELECT COUNT(*) n FROM webhook_events WHERE order_id=?',[payment.orderId]);
+  assert.equal(count.n,1);
   assert.equal((await Payment.findById(payment.id)).status, 'SUCCESS');
 });
 
@@ -165,11 +160,11 @@ test('team onboarding sends only the member a single-use hash-route link and all
 
 test('patient creation, duplicate protection, update and tenant scope', async () => {
   const auth = token(owner);
-  const body = { firstName: 'Sample', lastName: 'Patient', phone: '9123456789', clinicId: other.id };
+  const body = { firstName: 'Sample', lastName: 'Patient', phone: '9123456789', owner_id: other.id };
   await request('/patients', 201, { auth, body });
   await request('/patients', 409, { auth, body });
   const record = await Patient.findOne({ phone: body.phone });
-  assert.equal(String(record.clinicId), owner.id);
+  assert.equal(String(record.owner_id), owner.id);
   await request('/patients/' + record.id, 200, { auth, method: 'PUT', body: { lastName: 'Changed' } });
   assert.equal((await Patient.findById(record.id)).lastName, 'Changed');
 });
@@ -177,7 +172,7 @@ test('patient creation, duplicate protection, update and tenant scope', async ()
 test('simultaneous bookings and doctor reassignment respect occupied slots', async () => {
   const auth = token(owner);
   const docs = await User.create(['First', 'Second'].map(staffname => ({
-    staffname, clinicId: owner.id, role: 'DOCTOR', password: 'unused', isActive: true
+    staffname, owner_id: owner.id, role: 'Doctor', password: 'unused', isActive: true
   })));
   const body = { patientId: patient.id, doctorId: docs[0].id, date: '2030-01-02', time: '11:00' };
   const book = () => fetch(base + '/appointments', {
@@ -192,13 +187,13 @@ test('simultaneous bookings and doctor reassignment respect occupied slots', asy
 });
 
 for (const path of [
-  '/admin/profile', '/profile', '/users/me', '/users', '/staff', '/doctors', '/patients',
+  '/founder/profile', '/profile', '/users/me', '/users', '/staff', '/doctors', '/patients',
   '/appointments', '/appointments/calendar?year=2030&month=1', '/invoices',
   '/dashboard/appointments', '/attendance', '/treatments', '/treatmentmaster',
   '/treatmentmaster/categories', '/conditions', '/plans', '/insurances', '/payments/history',
   '/locations/countries'
 ]) {
-  test('admin read ' + path, async () => {
+  test('founder read ' + path, async () => {
     const result = await request(path, 200, { auth: token(owner) });
     assert.doesNotMatch(JSON.stringify(result), /"(password|resetPasswordToken|resetPasswordExpire)":/);
   });
@@ -211,29 +206,6 @@ test('CORS allows configured frontend and excludes unknown origins', async () =>
     assert.equal(res.headers.get('cache-control'), 'no-store');
     await res.text();
   }
-});
-
-test('keyed super admin registration, sign in and role separation', async () => {
-  const key = crypto.randomBytes(32).toString('hex');
-  const body = { name: 'Operator', email: 'operator@example.org', password };
-  process.env.SUPER_ADMIN_REGISTRATION_KEY = key;
-  try {
-    await request('/superadmin/register', 201, { headers: { 'x-registration-key': key }, body });
-  } finally {
-    delete process.env.SUPER_ADMIN_REGISTRATION_KEY;
-  }
-  const { token: auth } = await request('/super-admin/login', 200, { body });
-  await request('/super-admin/clinics', 200, { auth });
-  const trial = await User.create({ role: 'ADMIN', password: 'unused', ...newTrial('manual', 'override') });
-  const changed = await request('/super-admin/clinics/' + trial.id, 200, {
-    auth, method: 'PUT', body: { plan: 'GOLD' }
-  });
-  assert.equal(changed.data.plan, 'GOLD');
-  assert.equal(changed.data.planExpiresAt, undefined);
-  assert.equal(changed.data.trialState, undefined);
-  assert.ok(changed.data.trialStartedAt);
-  await request('/patients', 401, { auth });
-  await request('/super-admin/clinics', 403, { auth: token(owner) });
 });
 
 test('password change invalidates the old session', async () => {
@@ -253,13 +225,12 @@ test('one calendar month clamps January 31 to the last day of February', () => {
 });
 
 test('concurrent registration grants one trial, persists on login and expires for the clinic', async () => {
-  await User.init();
   const body = {
     firstName: 'Test', lastName: 'Owner', clinicName: 'Trial Clinic',
     email: 'trial@example.org', phone: '+919876540987', password, confirmPassword: password,
     plan: 'GOLD', trialState: 'EXPIRED'
   };
-  const register = () => fetch(base + '/admin/register', {
+  const register = () => fetch(base + '/founder/register', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
   });
   const results = await Promise.all([register(), register()]);
@@ -271,11 +242,14 @@ test('concurrent registration grants one trial, persists on login and expires fo
   assert.equal(membership.trialUsed, true);
   assert.ok(membership.remainingDays >= 28 && membership.remainingDays <= 31);
   assert.equal(JSON.stringify(result).includes('trialKeys'), false);
-  assert.equal(await Payment.countDocuments({ clinicId: user._id }), 0);
+  assert.equal(await Payment.count({ owner_id: user._id }), 0);
   const login = await request('/auth/login', 200, { body: { email: body.email, password } });
   assert.deepEqual(login.membership, membership);
-  const [staff, doctor] = await User.create(['STAFF', 'DOCTOR'].map(role => ({
-    role, clinicId: user._id, password: 'unused'
+  assert.equal(user.role, 'Owner and Doctor');
+  assert.equal(login.user.role, user.role);
+  assert.equal(login.user.rights.patient.edit.scope, 'inherit');
+  const [staff, doctor] = await User.create(['Staff', 'Doctor'].map(role => ({
+    role, owner_id: user._id, password: 'unused'
   })));
   assert.deepEqual((await request('/users/me', 200, { auth: token(doctor) })).membership, membership);
   await User.updateOne({ _id: user._id }, { planExpiresAt: new Date(0) });
@@ -289,7 +263,7 @@ test('concurrent registration grants one trial, persists on login and expires fo
   assert.equal(expired.membership.remainingDays, 0);
   assert.equal(expired.clinic.plan, 'FREE');
   assert.equal((await request('/users/me', 200, { auth })).user.plan, 'FREE');
-  const payment = await Payment.create({ clinicId: user._id, plan: 'GOLD', amount: 100, orderId: 'after_expiry' });
+  const payment = await Payment.create({ owner_id: user._id, plan: 'GOLD', amount: 100, orderId: 'after_expiry' });
   await activateMembership(payment, 'paid');
   const paid = await request('/users/me', 200, { auth });
   await request('/patients', 200, { auth });
@@ -297,12 +271,12 @@ test('concurrent registration grants one trial, persists on login and expires fo
   assert.equal(paid.membership.isTrial, false);
   assert.equal(paid.membership.trialUsed, true);
   await User.updateOne({ _id: user._id }, { email: 'changed@example.org', phone: '9876540988' });
-  await request('/admin/register', 409, { body: { ...body, phone: '9876540987', email: 'new@example.org' } });
+  await request('/founder/register', 409, { body: { ...body, phone: '9876540987', email: 'new@example.org' } });
 });
 
 test('paid PLATINUM survives stale trial expiry and replayed callbacks cannot undo upgrades', async () => {
-  const account = await User.create({ role: 'ADMIN', password: 'unused', ...newTrial('x', 'y') });
-  const buy = (plan, orderId) => Payment.create({ clinicId: account.id, plan, orderId, amount: 100 });
+  const account = await User.create({ role: 'Owner', password: 'unused', ...newTrial('x', 'y') });
+  const buy = (plan, orderId) => Payment.create({ owner_id: account.id, plan, orderId, amount: 100 });
   const first = await buy('PLATINUM', 'early');
   await activateMembership(first, 'one');
   account.planExpiresAt = new Date(0);
@@ -315,4 +289,107 @@ test('paid PLATINUM survives stale trial expiry and replayed callbacks cannot un
   const current = await User.findById(account.id);
   assert.equal(current.plan, 'SILVER');
   assert.deepEqual(current.planExpiresAt, second.expiresAt);
+});
+
+test('owner can revoke rights during a session and team members cannot grant themselves rights', async () => {
+  const owner = await User.create({role:'Owner',password:'unused',email:'rights-owner@example.org'});
+  const member = await User.create({role:'Staff',owner_id:owner._id,staffname:'Rights test',password:'unused'});
+  const auth = token(member);
+  const body = { accessMatrix:{ patient:{ report:{scope:'NO'} } } };
+  await request('/patients',200,{auth});
+  await request('/users/'+member.id,403,{auth,method:'PUT',body});
+  await request('/users/'+member.id,200,{auth:token(owner),method:'PUT',body});
+  await request('/patients',403,{auth});
+  const me = await request('/users/me',200,{auth});
+  assert.equal(me.user.rights.patient.report.scope,'none');
+  if (db.pool) {
+    const [rows] = await db.pool.query("SELECT scope FROM rights WHERE user_id=? AND module_name='patient' AND action_name='report'",[member.id]);
+    assert.equal(rows[0].scope,'none');
+  }
+  body.accessMatrix.patient.report.scope = 'AD';
+  await request('/users/'+member.id,200,{auth:token(owner),method:'PUT',body});
+  await request('/patients',200,{auth});
+});
+
+test('Doctor cannot delete even with an explicit grant', async () => {
+  const clinic = await User.create({role:'Owner',password:'unused',email:'scopes@example.org'});
+  const doctor = await User.create({role:'Doctor',owner_id:clinic._id,password:'unused',
+    accessMatrix:{patient:{delete:{scope:'sameDay',others:false}}}});
+  const auth = token(doctor);
+  const makePatient = (phone, enteredBy, createdAt = new Date()) => Patient.create({
+    firstName:'Sample',lastName:'Patient',owner_id:clinic._id,enteredBy,phone,createdAt
+  });
+  const own = await makePatient('9800000001',doctor._id);
+  const someoneElse = await makePatient('9800000002',clinic._id);
+  const old = await makePatient('9800000003',doctor._id,new Date('2020-01-01'));
+  for (const record of [someoneElse,old,patient]) {
+    await request('/patients/'+record.id,403,{method:'DELETE',auth});
+  }
+  await request('/patients/'+own.id,403,{method:'DELETE',auth});
+  assert.ok(await Patient.findById(own.id));
+  assert.ok(await Patient.findById(someoneElse.id));
+});
+
+test('role ceiling on every DELETE, billing and completion',async t=>{
+ const [staff,doctor]=await User.create(['Staff','Doctor'].map(role=>({role,owner_id:other.id,password:'unused',isActive:true})));
+ const source=require('node:fs').readFileSync(require.resolve('../index'),'utf8');
+ const mounts=[...source.matchAll(/app\.use\('\/api([^']+)',\s*require\('([^']+)'\)/g)];
+ mounts.push([null,'/treatmentmaster/categories','./routes/treatmentCategory.routes']);
+ for(const member of [staff,doctor]){
+   const auth=token(member);
+   let deletes=0,billing=0;
+   for(const [,prefix,file] of mounts)for(const {route} of require('.'+file).stack){
+     if(!route)continue;
+     for(const method of Object.keys(route.methods)){
+       if(method!=='delete'&&!['/payments','/invoices'].includes(prefix))continue;
+       const path=prefix+route.path.replace(/:type\([^)]+\)/g,'countries').replace(/:\w+/g,patient.id);
+       await request(path,403,{auth,method:method.toUpperCase()});
+       if(method==='delete')deletes++;else billing++;
+     }
+   }
+   await request('/webhooks/razorpay',403,{auth,body:{}});
+   assert.ok(deletes&&billing);
+   t.diagnostic(member.role+' DELETE='+deletes+' billing='+billing+' webhook=1 all 403');
+ }
+ const p=await Patient.create({owner_id:other.id,firstName:'Test',lastName:'Case',phone:'9988776655'});
+ const a=await require('../models/Appointment').create({owner_id:other.id,doctorId:doctor.id,patientId:p.id,date:new Date(),time:'09:00',status:'CONFIRMED'});
+ const change=(status,code)=>request('/appointments/'+a.id,code,{method:'PATCH',auth:token(doctor),body:{status}});
+ await change('cancelled',403);
+ await change('completed',200);
+ await change('completed',409);
+ t.diagnostic('Doctor cancelled=403 completed=200 repeated=409');
+});
+test('cross-tenant patient denial is audited',async t=>{
+ const actor=await User.create({role:'Owner',password:'unused',isActive:true});
+ await request('/patients/'+patient.id,404,{auth:token(actor)});
+ const [[row]]=await db.pool.execute('SELECT COUNT(*) n FROM audit_logs WHERE owner_id=? AND actor_id=? AND target_id=? AND status=404',[actor.id,actor.id,patient.id]);
+ assert.equal(row.n,1);t.diagnostic('patient=404 audit_logs='+row.n);
+});
+test('registration failure after user insert rolls back',async t=>{
+ const Clinic=require('../models/Clinic'), original=Clinic.create;
+ const email='rollback@example.org';
+ let id;
+ try{
+   Clinic.create=async data=>{id=data.ownerUserId;throw Error('injected failure')};
+   await request('/founder/register',500,{body:{firstName:'Test',lastName:'Case',clinicName:'Test Clinic',email,phone:'9876540132',password,confirmPassword:password}});
+ }finally{Clinic.create=original;}
+ assert.ok(id);
+ const [[row]]=await db.pool.execute('SELECT (SELECT COUNT(*) FROM users WHERE _id=?)+(SELECT COUNT(*) FROM clinics WHERE ownerUserId=?)+(SELECT COUNT(*) FROM rights WHERE user_id=?) n',[id,id,id]);
+ assert.equal(row.n,0);t.diagnostic('registration orphans='+row.n);
+});
+test('local MySQL query plans',async t=>{
+ try{await db.pool.query('EXPLAIN (ANALYZE, BUFFERS) SELECT _id FROM patients LIMIT 10')}catch(e){t.diagnostic('EXPLAIN (ANALYZE, BUFFERS) '+e.code)}
+ for(const [sql,args] of [
+ ['EXPLAIN ANALYZE SELECT _id FROM patients WHERE owner_id=? ORDER BY createdAt DESC LIMIT 20',[owner.id]],
+ ['EXPLAIN ANALYZE SELECT _id FROM appointments WHERE owner_id=? AND doctorId=? ORDER BY date,time LIMIT 20',[other.id,other.id]]]){
+ const [rows]=await db.pool.execute(sql,args);t.diagnostic(rows[0].EXPLAIN);
+ }
+});
+
+test('session roles cannot grant attendance or leave access',async()=>{
+ for(const role of ['Doctor','Staff']){
+  const member=await User.create({role,owner_id:other.id,password:'unused',isActive:true,accessMatrix:{attendance:{report:{scope:'anyDay'}}}});
+  for(const path of ['/attendance','/attendance/me','/leave-policies','/leaves'])await request(path,403,{auth:token(member)});
+  await request('/attendance/clock-in',403,{auth:token(member),body:{}});
+ }
 });

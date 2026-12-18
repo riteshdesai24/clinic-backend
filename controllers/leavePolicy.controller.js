@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const LeavePolicy = require('../models/LeavePolicy');
 const { LEAVE_TYPES, WEEKDAYS } = require('../models/LeavePolicy');
 const Holiday = require('../models/Holiday');
@@ -15,7 +15,7 @@ const {
 
 exports.getPolicy = async (req, res) => {
   try {
-    const policy = await getOrCreatePolicy(req.clinicId);
+    const policy = await getOrCreatePolicy(req.owner_id);
     return res.json({
       success: true,
       data: policy,
@@ -29,8 +29,8 @@ exports.getPolicy = async (req, res) => {
 
 exports.updatePolicy = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const current = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const current = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, current);
     if (!caps.canConfigurePolicies) {
       return res.status(403).json({ success: false, message: 'Not authorized to update clinic leave policies' });
@@ -83,6 +83,15 @@ exports.updatePolicy = async (req, res) => {
       }
       updates.enabledLeaveTypes = [...new Set(body.enabledLeaveTypes)];
     }
+    if (Object.hasOwn(body, 'documentThresholds')) {
+      const thresholds = body.documentThresholds;
+      if (!thresholds || typeof thresholds !== 'object' || Array.isArray(thresholds) ||
+          Object.entries(thresholds).some(([type, value]) =>
+            !LEAVE_TYPES.includes(type) || !Number.isInteger(value) || value < 1 || value > 30)) {
+        return res.status(400).json({ success: false, message: 'Invalid document thresholds' });
+      }
+      updates.documentThresholds = { ...current.documentThresholds, ...thresholds };
+    }
     if (Object.hasOwn(body, 'annualAllowances')) {
       if (!body.annualAllowances || typeof body.annualAllowances !== 'object' || Array.isArray(body.annualAllowances)) {
         return res.status(400).json({ success: false, message: 'annualAllowances must be an object' });
@@ -105,21 +114,21 @@ exports.updatePolicy = async (req, res) => {
     }
 
     const updated = await LeavePolicy.findOneAndUpdate(
-      { clinicId },
-      { $set: updates },
+      { owner_id },
+      { SET: updates },
       { returnDocument: 'after', runValidators: true }
     );
 
     if (updates.annualAllowances) {
       const currentYear = Number(formatDateInTimezone(new Date(), updated.timezone).slice(0, 4));
       await LeaveBalance.updateMany(
-        { clinicId, year: currentYear },
-        { $set: { allowances: updated.annualAllowances } }
+        { owner_id, year: currentYear },
+        { SET: { allowances: updated.annualAllowances } }
       );
     }
 
     await recordAuditLog({
-      clinicId,
+      owner_id,
       entityType: 'LEAVE_POLICY',
       entityId: updated._id,
       actorUserId: req.user._id,
@@ -137,12 +146,12 @@ exports.updatePolicy = async (req, res) => {
 
 exports.listHolidays = async (req, res) => {
   try {
-    const query = { clinicId: req.clinicId, isActive: true };
+    const query = { owner_id: req.owner_id, isActive: true };
     if (req.query.year !== undefined) {
       if (!/^\d{4}$/.test(String(req.query.year))) {
         return res.status(400).json({ success: false, message: 'year must be 4 digits' });
       }
-      query.date = { $gte: `${req.query.year}-01-01`, $lte: `${req.query.year}-12-31` };
+      query.date = { GTE: `${req.query.year}-01-01`, LTE: `${req.query.year}-12-31` };
     }
     const holidays = await Holiday.find(query).sort({ date: 1 }).lean();
     return res.json({ success: true, count: holidays.length, data: holidays });
@@ -154,8 +163,8 @@ exports.listHolidays = async (req, res) => {
 
 exports.createHoliday = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canConfigurePolicies) {
       return res.status(403).json({ success: false, message: 'Not authorized to manage clinic holidays' });
@@ -173,7 +182,7 @@ exports.createHoliday = async (req, res) => {
     }
 
     const holiday = await Holiday.create({
-      clinicId,
+      owner_id,
       date,
       name: name.trim(),
       type,
@@ -181,7 +190,7 @@ exports.createHoliday = async (req, res) => {
     });
 
     await recordAuditLog({
-      clinicId,
+      owner_id,
       entityType: 'HOLIDAY',
       entityId: holiday._id,
       actorUserId: req.user._id,
@@ -201,20 +210,20 @@ exports.createHoliday = async (req, res) => {
 
 exports.deleteHoliday = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canConfigurePolicies) {
       return res.status(403).json({ success: false, message: 'Not authorized to manage clinic holidays' });
     }
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid holiday ID' });
     }
-    const holiday = await Holiday.findOneAndDelete({ _id: req.params.id, clinicId });
+    const holiday = await Holiday.findOneAndDelete({ _id: req.params.id, owner_id });
     if (!holiday) return res.status(404).json({ success: false, message: 'Holiday not found' });
 
     await recordAuditLog({
-      clinicId,
+      owner_id,
       entityType: 'HOLIDAY',
       entityId: holiday._id,
       actorUserId: req.user._id,

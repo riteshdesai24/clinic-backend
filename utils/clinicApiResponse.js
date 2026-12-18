@@ -14,7 +14,7 @@ const safeUserData = (user, logoUrl) => {
     username, suffix, shortName, nickname, publicDisplayName, telegram,
     ...safeUser
   } = withProfileRole(toObject(user));
-  return { ...safeUser, logoUrl: logoUrl || null };
+  return { ...safeUser, role: user.role, rights: user.accessMatrix, logoUrl: logoUrl || null };
 };
 
 const clinicData = (clinicOwner, logoOwner) => {

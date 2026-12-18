@@ -1,8 +1,8 @@
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const Attachment = require('../models/Attachment');
 const logger = require('../utils/logger');
 const removeRecordAttachments = require('../utils/removeRecordAttachments');
-const { isClinicAdminRole } = require('../utils/clinicAdminRoles');
+const { isClinicFounderRole } = require('../utils/clinicFounderRoles');
 const { getOrCreatePolicy, computeCapabilities } = require('../utils/attendancePolicy');
 const User = require('../models/User');
 const fs = require('fs');
@@ -50,25 +50,25 @@ const attachmentData = (attachment) => ({
 
 module.exports = (RecordModel, recordType) => {
   const findRecord = async (req, { ownerOnly = false } = {}) => {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return null;
-    const query = { _id: req.params.id, clinicId: req.clinicId };
-    if ((recordType === 'appointment' || recordType === 'treatment') && req.user.role === 'DOCTOR') {
+    if (!validId(req.params.id)) return null;
+    const query = { _id: req.params.id, owner_id: req.owner_id };
+    if ((recordType === 'appointment' || recordType === 'treatment') && req.user.role === 'Doctor') {
       query.doctorId = req.user._id;
     }
     if (recordType === 'leave') {
       if (ownerOnly) {
-        if (!isClinicAdminRole(req.user.role)) query.staffId = req.user._id;
+        if (!isClinicFounderRole(req.user.role)) query.staffId = req.user._id;
         return RecordModel.findOne(query);
       }
       const doc = await RecordModel.findOne(query);
       if (!doc) return null;
-      if (isClinicAdminRole(req.user.role) || String(doc.staffId) === String(req.user._id)) return doc;
-      if (req.user.role === 'DOCTOR') {
-        const policy = await getOrCreatePolicy(req.clinicId);
+      if (isClinicFounderRole(req.user.role) || String(doc.staffId) === String(req.user._id)) return doc;
+      if (req.user.role === 'Doctor') {
+        const policy = await getOrCreatePolicy(req.owner_id);
         const caps = computeCapabilities(req.user, policy);
         if (caps.canApproveLeave || caps.canViewTeamAttendance) {
-          const owner = await User.findOne({ _id: doc.staffId, clinicId: req.clinicId }).select('role').lean();
-          if (owner?.role === 'STAFF') return doc;
+          const owner = await User.findOne({ _id: doc.staffId, owner_id: req.owner_id }).select('role').lean();
+          if (owner?.role === 'Staff') return doc;
         }
       }
       return null;
@@ -90,9 +90,9 @@ module.exports = (RecordModel, recordType) => {
         const record = await findRecord(req, { ownerOnly: true });
         if (!record) {
           await removeUploadedFiles(req.files);
-          return res.status(mongoose.Types.ObjectId.isValid(req.params.id) ? 404 : 400).json({
+          return res.status(validId(req.params.id) ? 404 : 400).json({
             success: false,
-            message: mongoose.Types.ObjectId.isValid(req.params.id) ? 'Record not found' : 'Invalid record ID'
+            message: validId(req.params.id) ? 'Record not found' : 'Invalid record ID'
           });
         }
 
@@ -117,7 +117,7 @@ module.exports = (RecordModel, recordType) => {
         }
 
         const attachments = await Attachment.insertMany(req.files.map((file, index) => ({
-          clinicId: req.clinicId,
+          owner_id: req.owner_id,
           recordType,
           recordId: record._id,
           documentType: String(documentTypes[index] || documentTypes[0] || '').trim().slice(0, 100),
@@ -148,16 +148,16 @@ module.exports = (RecordModel, recordType) => {
       try {
         const record = await findRecord(req);
         if (!record) {
-          return res.status(mongoose.Types.ObjectId.isValid(req.params.id) ? 404 : 400).json({
+          return res.status(validId(req.params.id) ? 404 : 400).json({
             success: false,
-            message: mongoose.Types.ObjectId.isValid(req.params.id) ? 'Record not found' : 'Invalid record ID'
+            message: validId(req.params.id) ? 'Record not found' : 'Invalid record ID'
           });
         }
 
         const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
         const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
         const query = {
-          clinicId: req.clinicId,
+          owner_id: req.owner_id,
           recordType,
           recordId: record._id
         };
@@ -166,7 +166,7 @@ module.exports = (RecordModel, recordType) => {
             .sort({ createdAt: -1, _id: -1 })
             .skip((page - 1) * limit)
             .limit(limit),
-          Attachment.countDocuments(query)
+          Attachment.count(query)
         ]);
 
         return res.json({
@@ -191,18 +191,18 @@ module.exports = (RecordModel, recordType) => {
       try {
         const record = await findRecord(req);
         if (!record) {
-          return res.status(mongoose.Types.ObjectId.isValid(req.params.id) ? 404 : 400).json({
+          return res.status(validId(req.params.id) ? 404 : 400).json({
             success: false,
-            message: mongoose.Types.ObjectId.isValid(req.params.id) ? 'Record not found' : 'Invalid record ID'
+            message: validId(req.params.id) ? 'Record not found' : 'Invalid record ID'
           });
         }
-        if (!mongoose.Types.ObjectId.isValid(req.params.attachmentId)) {
+        if (!validId(req.params.attachmentId)) {
           return res.status(400).json({ success: false, message: 'Invalid attachment ID' });
         }
 
         const attachment = await Attachment.findOne({
           _id: req.params.attachmentId,
-          clinicId: req.clinicId,
+          owner_id: req.owner_id,
           recordType,
           recordId: record._id
         }).select('+content');
@@ -222,18 +222,18 @@ module.exports = (RecordModel, recordType) => {
       try {
         const record = await findRecord(req);
         if (!record) {
-          return res.status(mongoose.Types.ObjectId.isValid(req.params.id) ? 404 : 400).json({
+          return res.status(validId(req.params.id) ? 404 : 400).json({
             success: false,
-            message: mongoose.Types.ObjectId.isValid(req.params.id) ? 'Record not found' : 'Invalid record ID'
+            message: validId(req.params.id) ? 'Record not found' : 'Invalid record ID'
           });
         }
-        if (!mongoose.Types.ObjectId.isValid(req.params.attachmentId)) {
+        if (!validId(req.params.attachmentId)) {
           return res.status(400).json({ success: false, message: 'Invalid attachment ID' });
         }
 
         const attachment = await Attachment.findOne({
           _id: req.params.attachmentId,
-          clinicId: req.clinicId,
+          owner_id: req.owner_id,
           recordType,
           recordId: record._id
         }).select('+content');
@@ -250,18 +250,18 @@ module.exports = (RecordModel, recordType) => {
       try {
         const record = await findRecord(req, { ownerOnly: true });
         if (!record) {
-          return res.status(mongoose.Types.ObjectId.isValid(req.params.id) ? 404 : 400).json({
+          return res.status(validId(req.params.id) ? 404 : 400).json({
             success: false,
-            message: mongoose.Types.ObjectId.isValid(req.params.id) ? 'Record not found' : 'Invalid record ID'
+            message: validId(req.params.id) ? 'Record not found' : 'Invalid record ID'
           });
         }
-        if (!mongoose.Types.ObjectId.isValid(req.params.attachmentId)) {
+        if (!validId(req.params.attachmentId)) {
           return res.status(400).json({ success: false, message: 'Invalid attachment ID' });
         }
 
         const attachment = await Attachment.findOne({
           _id: req.params.attachmentId,
-          clinicId: req.clinicId,
+          owner_id: req.owner_id,
           recordType,
           recordId: record._id
         }).select('storageKey');
@@ -269,7 +269,7 @@ module.exports = (RecordModel, recordType) => {
         if (!attachment) {
           return res.status(404).json({ success: false, message: 'Attachment not found' });
         }
-        await removeRecordAttachments({ clinicId: req.clinicId, recordType, recordId: record._id, attachmentId: attachment._id });
+        await removeRecordAttachments({ owner_id: req.owner_id, recordType, recordId: record._id, attachmentId: attachment._id });
 
         return res.json({ success: true, message: 'Attachment deleted successfully' });
       } catch (err) {

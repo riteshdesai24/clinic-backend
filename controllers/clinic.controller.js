@@ -22,7 +22,7 @@ const imageFromDataUri = (value) => {
 };
 
 const getOwnedClinic = async (user) => Clinic.findOne({
-  $or: [
+  OR: [
     { _id: user.clinicRecordId },
     { ownerUserId: user._id }
   ]
@@ -109,7 +109,7 @@ exports.deleteCurrent = async (req, res) => {
     if (!clinic) return res.status(404).json({ success: false, message: 'Clinic not found' });
     clinic.isActive = false;
     await clinic.save();
-    await User.updateOne({ _id: clinic.ownerUserId }, { $set: { isActive: false }, $inc: { tokenVersion: 1 } });
+    await User.updateOne({ _id: clinic.ownerUserId }, { SET: { isActive: false }, INCREMENT: { tokenVersion: 1 } });
     return res.json({ success: true, message: 'Clinic deactivated successfully' });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Unable to deactivate clinic' });

@@ -3,7 +3,7 @@ const { decodeDropdownCode } = require('./dropdownCodes');
 const textFields = [
   'center', 'title', 'firstName', 'middleNames', 'lastName',
   'gender', 'phone2', 'phoneCountryCode', 'phone2CountryCode', 'workEmail',
-  'profileRole', 'registrationNumber', 'registrationAuthority', 'qualifications',
+  'registrationNumber', 'registrationAuthority', 'qualifications',
   'specialization', 'professionalBio',
   'whatsapp', 'website'
 ];

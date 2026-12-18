@@ -1,21 +1,22 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const AppointmentSchema = new mongoose.Schema(
+const AppointmentSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    enteredBy: { type: Id, immutable: true },
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       index: true
     },
     doctorId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       required: true,
       index: true
     },
     patientId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'Patient',
       required: true,
       index: true
@@ -30,7 +31,7 @@ const AppointmentSchema = new mongoose.Schema(
       required: true,
       match: [/^\d{2}:\d{2}$/, 'Time must be in HH:MM format']
     },
-    treatmentCategoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'TreatmentCategory' },
+    treatmentCategoryId: { type: Id, ref: 'TreatmentCategory' },
     durationMinutes: { type: Number, min: 1 },
     reason: { type: String, trim: true },
     type: { type: String, trim: true },
@@ -45,7 +46,7 @@ const AppointmentSchema = new mongoose.Schema(
       trim: true
     },
     treatmentId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'Treatment',
       default: null
     },
@@ -55,7 +56,7 @@ const AppointmentSchema = new mongoose.Schema(
       default: null
     },
     cancelledBy: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       default: null
     },
@@ -69,9 +70,9 @@ const AppointmentSchema = new mongoose.Schema(
 );
 
 // Enforce the same slot rule under concurrent writes. Cancelled slots can be reused.
-AppointmentSchema.index({ clinicId: 1, doctorId: 1, date: 1, time: 1 }, {
+AppointmentSchema.index({ owner_id: 1, doctorId: 1, date: 1, time: 1 }, {
   unique: true,
-  partialFilterExpression: { status: { $in: ['PENDING', 'CONFIRMED', 'COMPLETED'] } }
+  when: "status <> 'CANCELLED'"
 });
 
-module.exports = mongoose.model('Appointment', AppointmentSchema);
+module.exports = define('Appointment', AppointmentSchema);

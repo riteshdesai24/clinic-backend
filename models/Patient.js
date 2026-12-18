@@ -1,10 +1,11 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const PatientSchema = new mongoose.Schema(
+const PatientSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User', // ✅ ADMIN user = clinic
+    enteredBy: { type: Id, immutable: true },
+    owner_id: {
+      type: Id,
+      ref: 'User', // ✅ Owner user = clinic
       required: true,
       index: true
     },
@@ -137,7 +138,7 @@ const PatientSchema = new mongoose.Schema(
 );
 
 // ✅ Compound index — phone unique per clinic
-PatientSchema.index({ clinicId: 1, phone: 1 }, { unique: true });
+PatientSchema.index({ owner_id: 1, phone: 1 }, { unique: true });
 
 // Convenience virtual so anything still reading `name` (old reports, exports)
 // doesn't break outright. Not stored — derived on read.
@@ -147,7 +148,7 @@ PatientSchema.virtual('name').get(function () {
     .join(' ');
 });
 
-PatientSchema.set('toJSON', { virtuals: true });
-PatientSchema.set('toObject', { virtuals: true });
 
-module.exports = mongoose.model('Patient', PatientSchema);
+
+
+module.exports = define('Patient', PatientSchema);

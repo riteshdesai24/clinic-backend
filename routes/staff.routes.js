@@ -5,71 +5,71 @@ const User = require('../models/User');
 const attachmentUpload = require('../middlewares/attachmentUpload');
 const createAttachmentController = require('../controllers/recordAttachment.controller');
 
-const Staff = { findOne: (query) => User.findOne({ ...query, role: 'STAFF' }) };
+const Staff = { findOne: (query) => User.findOne({ ...query, role: 'Staff' }) };
 const attachments = createAttachmentController(Staff, 'staff');
 
 // ========================
-// CREATE STAFF
+// CREATE Staff
 // ========================
 router.post(
   '/',
   protect,
-  allowRoles('ADMIN'),
+  allowRoles('Owner'),
   controller.createStaff
 );
 
 // ========================
-// LIST STAFF
+// LIST Staff
 // ========================
 router.get(
   '/autocomplete',
   protect,
-  allowRoles('ADMIN', 'STAFF', 'DOCTOR'),
+  allowRoles('Owner', 'Staff', 'Doctor'),
   controller.autocomplete
 );
 
 router.get(
   '/',
   protect,
-  allowRoles('ADMIN', 'STAFF', 'DOCTOR'),
+  allowRoles('Owner', 'Staff', 'Doctor'),
   controller.listStaff
 );
 
 // ========================
-// STAFF DOCUMENTS
+// Staff DOCUMENTS
 // ========================
-router.post('/:id/attachments', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachmentUpload, attachments.upload);
-router.get('/:id/attachments', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.list);
-router.get('/:id/attachments/:attachmentId', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.download);
-router.get('/:id/attachments/:attachmentId/preview', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.preview);
-router.delete('/:id/attachments/:attachmentId', protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'), attachments.remove);
+router.post('/:id/attachments', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachmentUpload, attachments.upload);
+router.get('/:id/attachments', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachments.list);
+router.get('/:id/attachments/:attachmentId', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachments.download);
+router.get('/:id/attachments/:attachmentId/preview', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachments.preview);
+router.delete('/:id/attachments/:attachmentId', protect, allowRoles('Owner', 'Staff', 'Doctor'), attachments.remove);
 
-// GET STAFF BY ID (View / Edit)
+// GET Staff BY ID (View / Edit)
 // ========================
 router.get(
   '/:id',
   protect,
-  allowRoles('ADMIN', 'STAFF', 'DOCTOR'),
+  allowRoles('Owner', 'Staff', 'Doctor'),
   controller.getStaffById
 );
 
 // ========================
-// UPDATE STAFF
+// UPDATE Staff
 // ========================
 router.put(
   '/:id',
   protect,
-  allowRoles('ADMIN'),
+  allowRoles('Owner'),
   controller.updateStaff
 );
 
 // ========================
-// DELETE STAFF
+// DELETE Staff
 // ========================
 router.delete(
   '/:id',
   protect,
-  allowRoles('ADMIN'),
+  allowRoles('Owner'),
   controller.deleteStaff
 );
 

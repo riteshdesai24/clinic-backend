@@ -2,12 +2,12 @@ const Patient = require('../models/Patient');
 const Appointment = require('../models/Appointment');
 const Attachment = require('../models/Attachment');
 const removeRecordAttachments = require('../utils/removeRecordAttachments');
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 
 // Fields the client is allowed to set. Keeps req.body from silently writing
-// clinicId, isActive, timestamps, etc. via a stray extra key.
+// owner_id, isActive, timestamps, etc. via a stray extra key.
 const ALLOWED_FIELDS = [
   'title', 'firstName', 'middleName', 'lastName', 'suffix',
   'gender', 'dob', 'age', 'maritalStatus',
@@ -146,7 +146,7 @@ exports.create = async (req, res) => {
 
     // ✅ Duplicate check — phone unique per clinic
     const exists = await Patient.findOne({
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       phone: data.phone
     });
     if (exists) {
@@ -156,7 +156,7 @@ exports.create = async (req, res) => {
       });
     }
 
-    const fields = { ...data, clinicId: req.clinicId };
+    const fields = { ...data, enteredBy: req.user._id, owner_id: req.owner_id };
     if (req.patientImport) {
       fields.importDetails = req.patientImport.details;
       if (typeof req.body.isActive === 'boolean') fields.isActive = req.body.isActive;
@@ -167,7 +167,7 @@ exports.create = async (req, res) => {
     }
     const patient = await Patient.create(fields);
 
-    logger.info(`Patient created: ${patient._id} for clinic: ${req.clinicId}`);
+    logger.info(`Patient created: ${patient._id} for clinic: ${req.owner_id}`);
 
     return res.status(201).json({
       success: true,
@@ -194,7 +194,7 @@ exports.getAll = async (req, res) => {
     const { page = 1, limit = 10, status, includeConditions } = req.query;
     const pageNum = Math.max(parseInt(page) || 1, 1);
     const pageLimit = Math.min(Math.max(parseInt(limit) || 10, 1), 100);
-    const clinic = { clinicId: req.clinicId };
+    const clinic = { owner_id: req.owner_id };
     const query = { ...clinic };
     if (status !== 'AL') query.isActive = status !== 'IN';
 
@@ -206,34 +206,26 @@ exports.getAll = async (req, res) => {
     const exact = (value) => new RegExp(`^${regexSource(value)}$`, 'i');
     const { term, regex } = parseAutocompleteQuery(req.query);
     if (term) {
-      const fullName = { $concat: [
-        { $ifNull: ['$firstName', ''] }, ' ',
-        { $ifNull: ['$middleName', ''] }, ' ',
-        { $ifNull: ['$lastName', ''] }
-      ] };
-      filters.push({ $or: [
+      filters.push({ OR: [
         ...['firstName', 'lastName', 'phone', 'email', 'workEmail'].map((field) => ({ [field]: regex })),
-        { $expr: { $regexMatch: { input: fullName, regex: term.split(/\s+/).map(regexSource).join('\\s+'), options: 'i' } } }
+        { EXPR: { fullName: term.split(/\s+/).map(regexSource).join('\\s+') } }
       ] });
     }
 
     const genders = values(req.query.gender).map((gender) => gender.toUpperCase());
-    if (genders.length) query.gender = { $in: genders.flatMap(gender =>
+    if (genders.length) query.gender = { IN: genders.flatMap(gender =>
       gender === 'OTHER' ? ['TRANSGENDER', 'UNKNOWN'] : [gender]) };
 
-    const conditionFields = ['medicalConditions', 'dentalConditions', 'chronicConditions', 'condition'];
+    const conditionFields = ['medicalConditions', 'dentalConditions', 'chronicConditions'];
     const conditions = values(req.query.condition).map(value =>
       new RegExp(`(?:^|[,;\n])\\s*${regexSource(value)}\\s*(?:$|[,;\n])`, 'i'));
-    if (conditions.length) filters.push({ $or: conditionFields.map(field => ({ [field]: { $in: conditions } })) });
+    if (conditions.length) filters.push({ OR: conditionFields.map(field => ({ [field]: { IN: conditions } })) });
 
     const doctorIds = values(req.query.doctorId);
     if (doctorIds.length) {
       const doctorNames = values(req.query.doctorName).map(exact);
-      const ids = doctorIds.flatMap(id => mongoose.isValidObjectId(id) ? [id, new mongoose.Types.ObjectId(id)] : [id]);
-      filters.push({ $or: [
-        ...['doctorId', 'primaryDoctorId', 'doctor._id', 'primaryDoctor._id'].map(field => ({ [field]: { $in: ids } })),
-        ...['doctor', 'primaryDoctor', 'generalPractitioner', 'doctorName'].map(field => ({ [field]: { $in: [...doctorIds, ...doctorNames] } }))
-      ] });
+
+      filters.push({ generalPractitioner: { IN: [...doctorIds, ...doctorNames] } });
     }
 
     const readAge = (value) => typeof value === 'string' && /^\d+$/.test(value) && Number(value) <= 150 ? Number(value) : null;
@@ -247,20 +239,20 @@ exports.getAll = async (req, res) => {
         const day = Math.min(now.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
         return new Date(Date.UTC(year, month, day + 1));
       };
-      filters.push({ $or: [
-        { age: { ...(minAge !== null && { $gte: minAge }), ...(maxAge !== null && { $lte: maxAge }) } },
-        { age: null, dob: { ...(maxAge !== null && { $gte: birthdayCutoff(maxAge + 1) }), ...(minAge !== null && { $lt: birthdayCutoff(minAge) }), $ne: null } },
+      filters.push({ OR: [
+        { age: { ...(minAge !== null && { GTE: minAge }), ...(maxAge !== null && { LTE: maxAge }) } },
+        { age: null, dob: { ...(maxAge !== null && { GTE: birthdayCutoff(maxAge + 1) }), ...(minAge !== null && { LT: birthdayCutoff(minAge) }), NE: null } },
         { age: null, dob: null }
       ] });
     }
-    if (filters.length) query.$and = filters;
+    if (filters.length) query.AND = filters;
 
     const [data, count, conditionValues] = await Promise.all([
       Patient.find(query)
         .sort({ createdAt: -1, _id: -1 })
         .skip((pageNum - 1) * pageLimit)
         .limit(pageLimit),
-      Patient.countDocuments(query),
+      Patient.count(query),
       includeConditions === '1' ? Promise.all(conditionFields.map(field => Patient.distinct(field, clinic))) : null
     ]);
 
@@ -288,9 +280,9 @@ exports.autocomplete = async (req, res) => {
     if (!term) return res.json({ success: true, count: 0, data: [] });
 
     const patients = await Patient.find({
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       isActive: true,
-      $or: [
+      OR: [
         { firstName: regex },
         { middleName: regex },
         { lastName: regex },
@@ -327,13 +319,13 @@ exports.getById = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid patient ID' });
     }
 
     const patient = await Patient.findOne({
       _id: id,
-      clinicId: req.clinicId // ✅ clinic-scoped
+      owner_id: req.owner_id // ✅ clinic-scoped
     });
 
     if (!patient) {
@@ -342,11 +334,11 @@ exports.getById = async (req, res) => {
 
     // ✅ Fetch appointment stats for this patient
     const [total, completed, pending, cancelled, documents] = await Promise.all([
-      Appointment.countDocuments({ clinicId: req.clinicId, patientId: id }),
-      Appointment.countDocuments({ clinicId: req.clinicId, patientId: id, status: 'COMPLETED' }),
-      Appointment.countDocuments({ clinicId: req.clinicId, patientId: id, status: 'PENDING' }),
-      Appointment.countDocuments({ clinicId: req.clinicId, patientId: id, status: 'CANCELLED' }),
-      Attachment.find({ clinicId: req.clinicId, recordType: 'patient', recordId: id })
+      Appointment.count({ owner_id: req.owner_id, patientId: id }),
+      Appointment.count({ owner_id: req.owner_id, patientId: id, status: 'COMPLETED' }),
+      Appointment.count({ owner_id: req.owner_id, patientId: id, status: 'PENDING' }),
+      Appointment.count({ owner_id: req.owner_id, patientId: id, status: 'CANCELLED' }),
+      Attachment.find({ owner_id: req.owner_id, recordType: 'patient', recordId: id })
         .select('originalName contentType size uploadedBy createdAt')
         .sort({ createdAt: -1, _id: -1 })
         .lean()
@@ -382,11 +374,11 @@ exports.update = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid patient ID' });
     }
 
-    // ✅ Only whitelisted, sanitized fields — clinicId can never be overwritten
+    // ✅ Only whitelisted, sanitized fields — owner_id can never be overwritten
     const { data: safeUpdates, error } = sanitize(pickAllowed(req.body));
     if (error) {
       return res.status(400).json({ success: false, message: error });
@@ -400,9 +392,9 @@ exports.update = async (req, res) => {
 
       // ✅ Check phone not taken by another patient in same clinic
       const phoneExists = await Patient.findOne({
-        clinicId: req.clinicId,
+        owner_id: req.owner_id,
         phone: safeUpdates.phone,
-        _id: { $ne: id }
+        _id: { NE: id }
       });
       if (phoneExists) {
         return res.status(409).json({ success: false, message: 'Phone already in use by another patient' });
@@ -410,7 +402,7 @@ exports.update = async (req, res) => {
     }
 
     const patient = await Patient.findOneAndUpdate(
-      { _id: id, clinicId: req.clinicId },
+      { _id: id, owner_id: req.owner_id },
       safeUpdates,
       { returnDocument: 'after', runValidators: true }
     );
@@ -445,13 +437,13 @@ exports.remove = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid patient ID' });
     }
 
     // ✅ Block deletion if patient has appointments
-    const appointmentCount = await Appointment.countDocuments({
-      clinicId: req.clinicId,
+    const appointmentCount = await Appointment.count({
+      owner_id: req.owner_id,
       patientId: id
     });
 
@@ -464,14 +456,14 @@ exports.remove = async (req, res) => {
 
     const patient = await Patient.findOneAndDelete({
       _id: id,
-      clinicId: req.clinicId
+      owner_id: req.owner_id
     });
 
     if (!patient) {
       return res.status(404).json({ success: false, message: 'Patient not found' });
     }
 
-    await removeRecordAttachments({ clinicId: req.clinicId, recordType: 'patient', recordId: patient._id });
+    await removeRecordAttachments({ owner_id: req.owner_id, recordType: 'patient', recordId: patient._id });
 
     logger.info(`Patient deleted: ${id} by user: ${req.user._id}`);
 

@@ -1,7 +1,8 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const schema = new mongoose.Schema({
-  clinicId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+const schema = new Table({
+  enteredBy: { type: Id, immutable: true },
+    owner_id: { type: Id, ref: 'User', required: true },
   name: { type: String, trim: true, required: true },
   codeType: { type: String, enum: ['HS', 'SA'], required: true },
   code: { type: String, trim: true, default: '' },
@@ -23,6 +24,6 @@ const schema = new mongoose.Schema({
   }
 }, { timestamps: true });
 
-schema.index({ clinicId: 1, name: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
+schema.index({ owner_id: 1, name: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
 
-module.exports = mongoose.model('TreatmentCategory', schema);
+module.exports = define('TreatmentCategory', schema);

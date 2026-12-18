@@ -1,6 +1,6 @@
 node_modules
 .env
-uploads/admin/
+uploads/
 uploads/profiles/
 uploads/documents/
 
@@ -9,3 +9,9 @@ invoices/
 .DS_Store
 .env.*
 !.env.example
+
+clinic-hostinger.zip
+
+.mysql-local/
+.verify-*/
+.rehearse-*/

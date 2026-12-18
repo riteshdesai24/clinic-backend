@@ -59,7 +59,7 @@ const createRow = async (create, req, body, context) => {
     status(code) { status = code; return this; },
     json(payload) { result = payload; return this; }
   };
-  await create({ user: req.user, clinicId: req.clinicId, body, ...context, params: {} }, response);
+  await create({ user: req.user, owner_id: req.owner_id, body, ...context, params: {} }, response);
   return { status, message: result?.message };
 };
 
@@ -153,7 +153,7 @@ const importRows = (columns, required, create, { patients = false, preview = fal
 
 const exportRows = (model, filters, columns, resource) => async (req, res) => {
   try {
-    const documents = await model.find({ clinicId: req.clinicId, ...filters })
+    const documents = await model.find({ owner_id: req.owner_id, ...filters })
       .select(columns.join(' ')).sort({ _id: 1 }).lean();
     const rows = documents.map((record) => columns.map((field) => {
       const value = record[field];
@@ -185,7 +185,7 @@ exports.patientTemplate = template(Object.keys(patientWorkbook.columns), 'Patien
 exports.categoryTemplate = template(categoryWorkbook.headers, 'Sheet1', 'treatment-categories-template.xlsx');
 const sourceExport = (format, filename, findRecords) => async (req, res, next) => {
   try {
-    const records = await findRecords(req.clinicId);
+    const records = await findRecords(req.owner_id);
     const sheet = XLSX.utils.aoa_to_sheet([format.headers, ...records.map(format.exportRow)], {
       cellDates: true, dateNF: 'dd-mm-yyyy hh:mm:ss'
     });
@@ -199,11 +199,11 @@ const sourceExport = (format, filename, findRecords) => async (req, res, next) =
     return next(error);
   }
 };
-exports.categoryExport = (Category) => sourceExport(categoryWorkbook, 'treatment-categories.xlsx', clinicId =>
-  Category.find({ clinicId }).sort({ name: 1, _id: 1 }).lean());
-exports.treatmentExport = (Treatment) => sourceExport(treatmentWorkbook, 'treatment-masters.xlsx', clinicId =>
-  Treatment.find({ clinicId }).sort({ name: 1, _id: 1 })
-    .populate({ path: 'treatmentCategoryId', match: { clinicId }, select: 'name' }).lean());
+exports.categoryExport = (Category) => sourceExport(categoryWorkbook, 'treatment-categories.xlsx', owner_id =>
+  Category.find({ owner_id }).sort({ name: 1, _id: 1 }).lean());
+exports.treatmentExport = (Treatment) => sourceExport(treatmentWorkbook, 'treatment-masters.xlsx', owner_id =>
+  Treatment.find({ owner_id }).sort({ name: 1, _id: 1 })
+    .include({ path: 'treatmentCategoryId', match: { owner_id }, select: 'name' }).lean());
 exports.treatmentTemplate = template(treatmentWorkbook.headers, 'Sheet1', 'treatment-masters-template.xlsx');
 
 exports.categoryImport = (create) => importRows(categoryColumns, ['name', 'codeType', 'color', 'setAppointmentDuration'],
@@ -212,7 +212,7 @@ exports.categoryImport = (create) => importRows(categoryColumns, ['name', 'codeT
 exports.treatmentImport = (create, Category) => importRows(treatmentColumns, ['name', 'codeType'], async (req, res) => {
   req.isTreatmentWorkbookImport = true;
   if (!req.body.treatmentCategoryId && req.body.categoryName) {
-    const category = await Category.findOne({ clinicId: req.clinicId, name: req.body.categoryName })
+    const category = await Category.findOne({ owner_id: req.owner_id, name: req.body.categoryName })
       .collation({ locale: 'en', strength: 2 }).select('_id');
     if (!category) return res.status(400).json({ message: 'Treatment category name was not found in this clinic.' });
     req.body.treatmentCategoryId = String(category._id);
@@ -223,5 +223,5 @@ exports.treatmentImport = (create, Category) => importRows(treatmentColumns, ['n
 exports.importDoctors = importRows(doctorColumns, ['staffname', 'email', 'registrationNumber'], doctor.create);
 exports.exportPatients = exportRows(Patient, { isActive: true }, patientColumns, 'patients');
 exports.exportDoctors = exportRows(User, {
-  role: 'DOCTOR', profileRole: { $ne: 'Owner and Doctor' }, isActive: true, isDeleted: { $ne: true }
+  role: 'Doctor', profileRole: { NE: 'Owner and Doctor' }, isActive: true, isDeleted: { NE: true }
 }, doctorColumns, 'doctors');

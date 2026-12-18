@@ -1,15 +1,15 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const NotificationSchema = new mongoose.Schema(
+const NotificationSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       index: true,
     },
     userId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       required: true,
       index: true,
@@ -44,7 +44,7 @@ const NotificationSchema = new mongoose.Schema(
       default: '',
     },
     entityId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       default: null,
     },
     isRead: {
@@ -55,6 +55,6 @@ const NotificationSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-NotificationSchema.index({ clinicId: 1, userId: 1, isRead: 1, createdAt: -1 });
+NotificationSchema.index({ owner_id: 1, userId: 1, isRead: 1, createdAt: -1 });
 
-module.exports = mongoose.model('Notification', NotificationSchema);
+module.exports = define('Notification', NotificationSchema);

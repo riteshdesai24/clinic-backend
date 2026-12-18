@@ -17,13 +17,13 @@ exports.expireTrial = async owner => {
   // Only expire the exact trial we read. A concurrent upgrade clears trialState.
   const result = await User.updateOne({
     _id: owner._id, trialState: 'ACTIVE', plan: 'PLATINUM', planExpiresAt: owner.planExpiresAt
-  }, { $set: { plan: 'FREE', trialState: 'EXPIRED' } });
+  }, { SET: { plan: 'FREE', trialState: 'EXPIRED' } });
   if (result.modifiedCount) {
     owner.plan = 'FREE';
     owner.trialState = 'EXPIRED';
     await Clinic.updateOne({
       ownerUserId: owner._id, plan: 'PLATINUM', planExpiresAt: owner.planExpiresAt
-    }, { $set: { plan: 'FREE' } });
+    }, { SET: { plan: 'FREE' } });
   } else {
     const current = await User.findById(owner._id).select('plan planActivatedAt planExpiresAt trialState');
     if (!current) throw new Error('Missing clinic owner');

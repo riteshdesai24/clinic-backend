@@ -1,9 +1,10 @@
+const reports = require('../db/reports');
 const Attendance = require('../models/Attendance');
 const LeaveRequest = require('../models/LeaveRequest');
 const Holiday = require('../models/Holiday');
 const AttendanceAuditLog = require('../models/AttendanceAuditLog');
 const User = require('../models/User');
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const XLSX = require('xlsx');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
@@ -23,17 +24,17 @@ const {
 const ALLOWED_STATUSES = ['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE', 'ON_LEAVE'];
 const MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-function buildTeamMemberQuery(clinicId) {
+function buildTeamMemberQuery(owner_id) {
   return {
-    clinicId,
-    role: { $in: ['DOCTOR', 'STAFF'] },
-    isDeleted: { $ne: true },
+    owner_id,
+    role: { IN: ['Doctor', 'Staff'] },
+    isDeleted: { NE: true },
     isActive: true,
   };
 }
 
 function isSelfPunchRole(user) {
-  return user?.role === 'DOCTOR' || user?.role === 'STAFF';
+  return user?.role === 'Doctor' || user?.role === 'Staff';
 }
 
 async function resolveMonthRange(monthStr) {
@@ -64,12 +65,12 @@ exports.clockIn = async (req, res) => {
       });
     }
     const staffId = req.user.id;
-    const clinicId = req.clinicId;
+    const owner_id = req.owner_id;
     if (req.body.note !== undefined && typeof req.body.note !== 'string') {
       return res.status(400).json({ success: false, message: 'note must be a string' });
     }
 
-    const policy = await getOrCreatePolicy(clinicId);
+    const policy = await getOrCreatePolicy(owner_id);
     const now = new Date();
     const date = formatDateInTimezone(now, policy.timezone);
 
@@ -77,10 +78,10 @@ exports.clockIn = async (req, res) => {
     if (policy.allowOvernightShift) {
       const yesterday = shiftDateString(date, -1);
       const openYesterday = await Attendance.findOne({
-        clinicId,
+        owner_id,
         staffId,
         date: yesterday,
-        clockIn: { $ne: null },
+        clockIn: { NE: null },
         clockOut: null,
       });
       if (openYesterday) {
@@ -96,7 +97,7 @@ exports.clockIn = async (req, res) => {
       }
     }
 
-    const existing = await Attendance.findOne({ clinicId, staffId, date });
+    const existing = await Attendance.findOne({ owner_id, staffId, date });
     if (existing) {
       if (existing.status === 'ON_LEAVE' && existing.leavePortion === 'FULL') {
         return res.status(409).json({
@@ -131,7 +132,7 @@ exports.clockIn = async (req, res) => {
 
     const status = computeAttendanceStatus({ clockInDate: now, user: req.user, policy });
     const attendance = await Attendance.create({
-      clinicId,
+      owner_id,
       staffId,
       date,
       clockIn: now,
@@ -167,25 +168,25 @@ exports.clockOut = async (req, res) => {
       });
     }
     const staffId = req.user.id;
-    const clinicId = req.clinicId;
+    const owner_id = req.owner_id;
     if (req.body.note !== undefined && typeof req.body.note !== 'string') {
       return res.status(400).json({ success: false, message: 'note must be a string' });
     }
 
-    const policy = await getOrCreatePolicy(clinicId);
+    const policy = await getOrCreatePolicy(owner_id);
     const now = new Date();
     const today = formatDateInTimezone(now, policy.timezone);
 
-    let attendance = await Attendance.findOne({ clinicId, staffId, date: today });
+    let attendance = await Attendance.findOne({ owner_id, staffId, date: today });
     let isOvernight = false;
 
     if ((!attendance || !attendance.clockIn || attendance.clockOut) && policy.allowOvernightShift) {
       const yesterday = shiftDateString(today, -1);
       const openYesterday = await Attendance.findOne({
-        clinicId,
+        owner_id,
         staffId,
         date: yesterday,
-        clockIn: { $ne: null },
+        clockIn: { NE: null },
         clockOut: null,
       });
       if (openYesterday) {
@@ -195,7 +196,7 @@ exports.clockOut = async (req, res) => {
           await openYesterday.save();
           return res.status(409).json({
             success: false,
-            message: 'Previous shift exceeded missed check-out window; contact clinic admin for correction',
+            message: 'Previous shift exceeded missed check-out window; contact clinic founder for correction',
           });
         }
         attendance = openYesterday;
@@ -255,21 +256,21 @@ exports.getTodayStatus = async (req, res) => {
       });
     }
     const staffId = req.user.id;
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const now = new Date();
     const today = formatDateInTimezone(now, policy.timezone);
 
-    let record = await Attendance.findOne({ clinicId, staffId, date: today });
+    let record = await Attendance.findOne({ owner_id, staffId, date: today });
     if ((!record || !record.clockIn) && policy.allowOvernightShift) {
       const yesterday = shiftDateString(today, -1);
       const openYesterday = await Attendance.findOne({
-        clinicId,
+        owner_id,
         staffId,
         date: yesterday,
-        clockIn: { $ne: null },
+        clockIn: { NE: null },
         clockOut: null,
-        missedCheckoutFlag: { $ne: true },
+        missedCheckoutFlag: { NE: true },
       });
       if (openYesterday) {
         const elapsedHours = (now.getTime() - new Date(openYesterday.clockIn).getTime()) / (1000 * 60 * 60);
@@ -314,10 +315,10 @@ exports.getMyAttendance = async (req, res) => {
       });
     }
     const staffId = req.user.id;
-    const clinicId = req.clinicId;
+    const owner_id = req.owner_id;
     const { from, to, month, cursor, limit = 20 } = req.query;
 
-    const query = { clinicId, staffId };
+    const query = { owner_id, staffId };
     let rangeFrom = from;
     let rangeTo = to;
 
@@ -339,16 +340,16 @@ exports.getMyAttendance = async (req, res) => {
 
     if (rangeFrom || rangeTo) {
       query.date = {};
-      if (rangeFrom) query.date.$gte = rangeFrom;
-      if (rangeTo) query.date.$lte = rangeTo;
+      if (rangeFrom) query.date.GTE = rangeFrom;
+      if (rangeTo) query.date.LTE = rangeTo;
     }
 
-    if (cursor && !mongoose.isValidObjectId(cursor)) {
+    if (cursor && !validId(cursor)) {
       return res.status(400).json({ success: false, message: 'Invalid cursor' });
     }
     const listQuery = { ...query };
     if (cursor) {
-      listQuery._id = { $lt: new mongoose.Types.ObjectId(cursor) };
+      listQuery._id = { LT: String(cursor) };
     }
 
     const pageLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
@@ -359,21 +360,8 @@ exports.getMyAttendance = async (req, res) => {
         .sort({ date: -1, _id: -1 })
         .skip(page === null ? 0 : (page - 1) * pageLimit)
         .limit(pageLimit + 1),
-      page === null ? null : Attendance.countDocuments(listQuery),
-      Attendance.aggregate([
-        { $match: { clinicId: new mongoose.Types.ObjectId(clinicId), staffId: new mongoose.Types.ObjectId(staffId), ...(query.date && { date: query.date }) } },
-        {
-          $group: {
-            _id: null,
-            present: { $sum: { $cond: [{ $eq: ['$status', 'PRESENT'] }, 1, 0] } },
-            late: { $sum: { $cond: [{ $eq: ['$status', 'LATE'] }, 1, 0] } },
-            halfDay: { $sum: { $cond: [{ $eq: ['$status', 'HALF_DAY'] }, 1, 0] } },
-            onLeave: { $sum: { $cond: [{ $eq: ['$status', 'ON_LEAVE'] }, 1, 0] } },
-            absent: { $sum: { $cond: [{ $eq: ['$status', 'ABSENT'] }, 1, 0] } },
-            totalMinutes: { $sum: { $ifNull: ['$durationMinutes', 0] } },
-          },
-        },
-      ]),
+      page === null ? null : Attendance.count(listQuery),
+      reports.personalAttendance({owner_id,staffId,...(query.date && {date:query.date})}),
     ]);
 
     const hasNextPage = records.length > pageLimit;
@@ -406,12 +394,12 @@ exports.getMyAttendance = async (req, res) => {
 
 /**
  * GET /api/attendance/team/overview
- * Live roster status + 6 KPI summary cards for Admin, Owner, or permitted Doctor
+ * Live roster status + 6 KPI summary cards for Founder, Owner, or permitted Doctor
  */
 exports.getTeamOverview = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canViewTeamAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to view team attendance' });
@@ -429,19 +417,19 @@ exports.getTeamOverview = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid status filter' });
     }
 
-    const memberFilter = buildTeamMemberQuery(clinicId);
+    const memberFilter = buildTeamMemberQuery(owner_id);
     if (typeof department === 'string' && department.trim()) {
       memberFilter.department = department.trim();
     }
 
     const [members, dayRecords, approvedLeaves] = await Promise.all([
       User.find(memberFilter).select('staffname firstName lastName email role profileRole department workingHours').lean(),
-      Attendance.find({ clinicId, date: targetDate }).lean(),
+      Attendance.find({ owner_id, date: targetDate }).lean(),
       LeaveRequest.find({
-        clinicId,
+        owner_id,
         status: 'APPROVED',
-        startDate: { $lte: targetDate },
-        endDate: { $gte: targetDate },
+        startDate: { LTE: targetDate },
+        endDate: { GTE: targetDate },
       }).lean(),
     ]);
 
@@ -541,77 +529,90 @@ exports.getTeamOverview = async (req, res) => {
   }
 };
 
+async function attendanceFilters(owner_id, params) {
+  const { staffId, date, from, to, status, department, search } = params;
+  const query = { owner_id: String(owner_id) };
+
+  if (staffId) {
+    if (!validId(staffId)) return { error: 'Invalid staffId' };
+    query.staffId = String(staffId);
+  } else if (typeof department === 'string' && department.trim() || typeof search === 'string' && search.trim()) {
+    const userFilter = buildTeamMemberQuery(owner_id);
+    if (typeof department === 'string' && department.trim()) userFilter.department = department.trim();
+    const { term, regex } = parseAutocompleteQuery({ search });
+    if (term) userFilter.AND = [{ OR: [{ staffname: regex }, { department: regex }, { email: regex }, { firstName: regex }, { lastName: regex }] }];
+    const matchingIds = await User.distinct('_id', userFilter);
+    query.staffId = { IN: matchingIds };
+  }
+
+  if (status === 'CHECKED_OUT') query.clockOut = { NE: null };
+  else if (status === 'MISSED_CHECKOUT') query.missedCheckoutFlag = true;
+  else if (status) {
+    if (typeof status !== 'string' || !ALLOWED_STATUSES.includes(status)) {
+      return { error: `Status must be one of: ${[...ALLOWED_STATUSES, 'CHECKED_OUT', 'MISSED_CHECKOUT'].join(', ')}` };
+    }
+    query.status = status;
+  }
+
+  if (date !== undefined) {
+    if (!isValidDateString(date)) return { error: 'date must be a valid YYYY-MM-DD date' };
+    query.date = date;
+  } else if (from !== undefined || to !== undefined) {
+    if (from !== undefined && !isValidDateString(from)) return { error: 'from must be a valid YYYY-MM-DD date' };
+    if (to !== undefined && !isValidDateString(to)) return { error: 'to must be a valid YYYY-MM-DD date' };
+    query.date = {};
+    if (from) query.date.GTE = from;
+    if (to) query.date.LTE = to;
+  }
+
+  return { query };
+}
+
 /**
  * GET /api/attendance
  */
 exports.listAttendance = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canViewTeamAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to list team attendance' });
     }
 
-    const { staffId, date, from, to, status, department, search, cursor, limit = 20 } = req.query;
-    const query = { clinicId };
-
-    if (staffId) {
-      if (!mongoose.isValidObjectId(staffId)) return res.status(400).json({ success: false, message: 'Invalid staffId' });
-      query.staffId = staffId;
-    } else if (typeof department === 'string' && department.trim() || typeof search === 'string' && search.trim()) {
-      const userFilter = buildTeamMemberQuery(clinicId);
-      if (typeof department === 'string' && department.trim()) userFilter.department = department.trim();
-      const { term, regex } = parseAutocompleteQuery({ search });
-      if (term) userFilter.$and = [{ $or: [{ staffname: regex }, { email: regex }, { firstName: regex }, { lastName: regex }] }];
-      const matchingIds = await User.distinct('_id', userFilter);
-      query.staffId = { $in: matchingIds };
-    }
-
-    if (status) {
-      if (typeof status !== 'string' || !ALLOWED_STATUSES.includes(status)) {
-        return res.status(400).json({ success: false, message: `Status must be one of: ${ALLOWED_STATUSES.join(', ')}` });
-      }
-      query.status = status;
-    }
-
-    if (date !== undefined) {
-      if (!isValidDateString(date)) return res.status(400).json({ success: false, message: 'date must be a valid YYYY-MM-DD date' });
-      query.date = date;
-    } else if (from !== undefined || to !== undefined) {
-      if (from !== undefined && !isValidDateString(from)) return res.status(400).json({ success: false, message: 'from must be a valid YYYY-MM-DD date' });
-      if (to !== undefined && !isValidDateString(to)) return res.status(400).json({ success: false, message: 'to must be a valid YYYY-MM-DD date' });
-      query.date = {};
-      if (from) query.date.$gte = from;
-      if (to) query.date.$lte = to;
-    }
-
-    if (cursor && !mongoose.isValidObjectId(cursor)) {
+    const { query, error } = await attendanceFilters(owner_id, req.query);
+    if (error) return res.status(400).json({ success: false, message: error });
+    const { cursor, limit = 20 } = req.query;
+    const match = { ...query };
+    if (cursor && !validId(cursor)) {
       return res.status(400).json({ success: false, message: 'Invalid cursor' });
     }
     if (cursor) {
-      query._id = { $lt: new mongoose.Types.ObjectId(cursor) };
+      query._id = { LT: String(cursor) };
     }
 
     const pageLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
     const page = cursor || req.query.page === undefined ? null : Math.max(parseInt(req.query.page, 10) || 1, 1);
 
-    const [records, totalRecords] = await Promise.all([
+    const [records, totals] = await Promise.all([
       Attendance.find(query)
-        .populate('staffId', 'staffname email role department')
+        .include('staffId', 'staffname email role department')
         .sort({ date: -1, _id: -1 })
         .skip(page === null ? 0 : (page - 1) * pageLimit)
         .limit(pageLimit + 1),
-      page === null ? null : Attendance.countDocuments(query),
+      reports.teamAttendance(match),
     ]);
 
+    const summary = totals[0] || { total: 0, present: 0, absent: 0, late: 0, onLeave: 0, checkedOut: 0 };
+    const totalRecords = summary.total;
     const hasNextPage = records.length > pageLimit;
     if (hasNextPage) records.pop();
     const nextCursor = records.length > 0 ? records[records.length - 1]._id : null;
 
     return res.json({
       success: true,
-      count: totalRecords ?? records.length,
+      summary,
+      count: page === null ? records.length : totalRecords,
       ...(page !== null && { page, limit: pageLimit, totalPages: Math.ceil(totalRecords / pageLimit) }),
       hasNextPage,
       nextCursor,
@@ -625,40 +626,40 @@ exports.listAttendance = async (req, res) => {
 
 /**
  * GET /api/attendance/staff/:staffId
- * Individual staff attendance history for Admin / Owner / permitted Doctor
+ * Individual staff attendance history for Founder / Owner / permitted Doctor
  */
 exports.getStaffAttendanceHistory = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canViewTeamAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to view staff attendance history' });
     }
     const { staffId } = req.params;
-    if (!mongoose.isValidObjectId(staffId)) {
+    if (!validId(staffId)) {
       return res.status(400).json({ success: false, message: 'Invalid staffId' });
     }
-    const member = await User.findOne({ _id: staffId, ...buildTeamMemberQuery(clinicId) })
+    const member = await User.findOne({ _id: staffId, ...buildTeamMemberQuery(owner_id) })
       .select('staffname email role department')
       .lean();
     if (!member) return res.status(404).json({ success: false, message: 'Staff member not found' });
 
     const { from, to } = req.query;
-    const query = { clinicId, staffId };
+    const query = { owner_id, staffId };
     if (from !== undefined && !isValidDateString(from)) return res.status(400).json({ success: false, message: 'Invalid from date' });
     if (to !== undefined && !isValidDateString(to)) return res.status(400).json({ success: false, message: 'Invalid to date' });
     if (from || to) {
       query.date = {};
-      if (from) query.date.$gte = from;
-      if (to) query.date.$lte = to;
+      if (from) query.date.GTE = from;
+      if (to) query.date.LTE = to;
     }
 
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
     const [records, count] = await Promise.all([
       Attendance.find(query).sort({ date: -1, _id: -1 }).skip((page - 1) * limit).limit(limit),
-      Attendance.countDocuments(query),
+      Attendance.count(query),
     ]);
 
     return res.json({ success: true, staff: member, page, limit, count, totalPages: Math.ceil(count / limit), data: records });
@@ -673,8 +674,8 @@ exports.getStaffAttendanceHistory = async (req, res) => {
  */
 exports.markAttendance = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canCorrectAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to mark or override attendance' });
@@ -684,7 +685,7 @@ exports.markAttendance = async (req, res) => {
     if (!staffId || !date || !status) {
       return res.status(400).json({ success: false, message: 'staffId, date, and status are required' });
     }
-    if (!mongoose.isValidObjectId(staffId)) {
+    if (!validId(staffId)) {
       return res.status(400).json({ success: false, message: 'Invalid staffId' });
     }
     if (!isValidDateString(date)) {
@@ -697,25 +698,18 @@ exports.markAttendance = async (req, res) => {
       return res.status(400).json({ success: false, message: `Status must be one of: ${ALLOWED_STATUSES.join(', ')}` });
     }
 
-    const staff = await User.findOne({ _id: staffId, ...buildTeamMemberQuery(clinicId) });
+    const staff = await User.findOne({ _id: staffId, ...buildTeamMemberQuery(owner_id) });
     if (!staff) {
       return res.status(404).json({ success: false, message: 'Staff not found' });
     }
 
-    if (status === 'ABSENT') {
-      const approvedLeave = await LeaveRequest.findOne({
-        clinicId,
-        staffId,
-        status: 'APPROVED',
-        durationMode: { $in: ['FULL_DAY', 'MULTI_DAY'] },
-        workingDates: date,
-      });
-      if (approvedLeave) {
-        return res.status(409).json({ success: false, message: 'Cannot mark staff ABSENT on an approved leave day' });
-      }
+    const before = await Attendance.findOne({ owner_id, staffId, date }).lean();
+    if ((status !== 'ON_LEAVE' || clockIn || clockOut) &&
+        ((before?.leaveRequestId && before.leavePortion === 'FULL') || await LeaveRequest.exists({
+          owner_id, staffId, status: 'APPROVED', durationMode: { IN: ['FULL_DAY', 'MULTI_DAY'] }, workingDates: date,
+        }))) {
+      return res.status(409).json({ success: false, message: 'Cancel full-day leave before changing attendance' });
     }
-
-    const before = await Attendance.findOne({ clinicId, staffId, date }).lean();
     const updateData = {
       status,
       note: note?.trim() || '',
@@ -736,23 +730,24 @@ exports.markAttendance = async (req, res) => {
         return res.status(400).json({ success: false, message: 'Invalid clockOut date' });
       }
       updateData.clockOut = parsedClockOut;
-      const effectiveIn = updateData.clockIn || before?.clockIn;
-      if (effectiveIn) {
-        if (parsedClockOut < new Date(effectiveIn)) {
-          return res.status(400).json({ success: false, message: 'clockOut must be after clockIn' });
-        }
-        updateData.durationMinutes = Math.round((parsedClockOut - new Date(effectiveIn)) / (1000 * 60));
+    }
+    const effectiveIn = updateData.clockIn || before?.clockIn;
+    const effectiveOut = updateData.clockOut || before?.clockOut;
+    if (effectiveOut) {
+      if (!effectiveIn || effectiveOut < effectiveIn) {
+        return res.status(400).json({ success: false, message: 'clockOut requires an earlier clockIn' });
       }
+      updateData.durationMinutes = Math.round((effectiveOut - effectiveIn) / 60000);
     }
 
     const attendance = await Attendance.findOneAndUpdate(
-      { clinicId, staffId, date },
-      { $set: updateData },
+      { owner_id, staffId, date },
+      { SET: updateData },
       { returnDocument: 'after', upsert: true, runValidators: true }
     );
 
     await recordAuditLog({
-      clinicId,
+      owner_id,
       entityType: 'ATTENDANCE',
       entityId: attendance._id,
       targetUserId: staffId,
@@ -780,13 +775,13 @@ exports.markAttendance = async (req, res) => {
  */
 exports.correctAttendance = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canCorrectAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to correct attendance' });
     }
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid attendance ID' });
     }
 
@@ -801,11 +796,11 @@ exports.correctAttendance = async (req, res) => {
       return res.status(400).json({ success: false, message: 'note must be a string' });
     }
 
-    const record = await Attendance.findOne({ _id: req.params.id, clinicId });
+    const record = await Attendance.findOne({ _id: req.params.id, owner_id });
     if (!record) return res.status(404).json({ success: false, message: 'Attendance record not found' });
 
-    if (status === 'ABSENT' && record.leaveRequestId && record.leavePortion === 'FULL') {
-      return res.status(409).json({ success: false, message: 'Cannot mark an approved full-day leave record as ABSENT' });
+    if (record.leaveRequestId && record.leavePortion === 'FULL' && ((status && status !== 'ON_LEAVE') || clockIn || clockOut)) {
+      return res.status(409).json({ success: false, message: 'Cancel full-day leave before changing attendance' });
     }
 
     const beforeState = {
@@ -831,6 +826,10 @@ exports.correctAttendance = async (req, res) => {
         record.clockOut = dt;
       }
     }
+    if (record.clockOut && !record.clockIn) {
+      return res.status(400).json({ success: false, message: 'Clock-out requires a clock-in' });
+    }
+    if (!record.clockOut) record.durationMinutes = null;
     if (record.clockIn && record.clockOut) {
       if (record.clockOut < record.clockIn) {
         return res.status(400).json({ success: false, message: 'clockOut must be after clockIn' });
@@ -846,7 +845,7 @@ exports.correctAttendance = async (req, res) => {
     await record.save();
 
     await recordAuditLog({
-      clinicId,
+      owner_id,
       entityType: 'ATTENDANCE',
       entityId: record._id,
       targetUserId: record.staffId,
@@ -863,7 +862,7 @@ exports.correctAttendance = async (req, res) => {
     });
 
     await createNotifications([{
-      clinicId,
+      owner_id,
       userId: record.staffId,
       type: 'ATTENDANCE_CORRECTED',
       title: 'Attendance record updated',
@@ -885,8 +884,8 @@ exports.correctAttendance = async (req, res) => {
  */
 exports.reconcileDay = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canCorrectAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to reconcile attendance' });
@@ -900,15 +899,15 @@ exports.reconcileDay = async (req, res) => {
     }
 
     const weekday = getWeekdayKey(targetDate);
-    const isHoliday = await Holiday.exists({ clinicId, date: targetDate, isActive: true });
+    const isHoliday = await Holiday.exists({ owner_id, date: targetDate, isActive: true });
     const isWeekend = (policy.weekendDays || ['sun']).includes(weekday);
 
     const cutoff = new Date(now.getTime() - policy.missedCheckoutHours * 60 * 60 * 1000);
     const staleOpen = await Attendance.find({
-      clinicId,
-      clockIn: { $lte: cutoff },
+      owner_id,
+      clockIn: { LTE: cutoff },
       clockOut: null,
-      missedCheckoutFlag: { $ne: true },
+      missedCheckoutFlag: { NE: true },
     });
 
     for (const rec of staleOpen) {
@@ -917,11 +916,11 @@ exports.reconcileDay = async (req, res) => {
     }
     if (staleOpen.length) {
       await createNotifications(staleOpen.map((rec) => ({
-        clinicId,
+        owner_id,
         userId: rec.staffId,
         type: 'MISSED_CHECKOUT',
         title: 'Missed check-out flagged',
-        message: `Your shift on ${rec.date} remained open past ${policy.missedCheckoutHours} hours and needs admin correction.`,
+        message: `Your shift on ${rec.date} remained open past ${policy.missedCheckoutHours} hours and needs founder correction.`,
         entityType: 'ATTENDANCE',
         entityId: rec._id,
       })));
@@ -930,13 +929,13 @@ exports.reconcileDay = async (req, res) => {
     let markedAbsent = 0;
     if (!isHoliday && !isWeekend) {
       const [members, existingAtt, approvedLeaves] = await Promise.all([
-        User.find(buildTeamMemberQuery(clinicId)).select('_id workingHours').lean(),
-        Attendance.find({ clinicId, date: targetDate }).select('staffId').lean(),
+        User.find(buildTeamMemberQuery(owner_id)).select('_id workingHours').lean(),
+        Attendance.find({ owner_id, date: targetDate }).select('staffId').lean(),
         LeaveRequest.find({
-          clinicId,
+          owner_id,
           status: 'APPROVED',
-          startDate: { $lte: targetDate },
-          endDate: { $gte: targetDate },
+          startDate: { LTE: targetDate },
+          endDate: { GTE: targetDate },
         }).select('staffId workingDates').lean(),
       ]);
 
@@ -953,7 +952,7 @@ exports.reconcileDay = async (req, res) => {
         if (m.workingHours?.[weekday]?.working === false) continue;
         try {
           await Attendance.create({
-            clinicId,
+            owner_id,
             staffId: m._id,
             date: targetDate,
             status: 'ABSENT',
@@ -986,81 +985,25 @@ exports.reconcileDay = async (req, res) => {
  */
 exports.getAttendanceSummary = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canViewTeamAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to view attendance summary' });
     }
 
-    const { staffId, from, to, month } = req.query;
-    const matchStage = { clinicId: new mongoose.Types.ObjectId(clinicId) };
-
-    if (staffId) {
-      if (!mongoose.isValidObjectId(staffId)) return res.status(400).json({ success: false, message: 'Invalid staffId' });
-      matchStage.staffId = new mongoose.Types.ObjectId(staffId);
-    }
-
-    let rangeFrom = from;
-    let rangeTo = to;
+    const { month } = req.query;
+    const { query: matchStage, error } = await attendanceFilters(owner_id, req.query);
+    if (error) return res.status(400).json({ success: false, message: error });
     if (month !== undefined) {
       if (typeof month !== 'string' || !MONTH_REGEX.test(month)) {
         return res.status(400).json({ success: false, message: 'month must be in YYYY-MM format' });
       }
-      const resolved = await resolveMonthRange(month);
-      rangeFrom = resolved.from;
-      rangeTo = resolved.to;
-    } else {
-      if (from !== undefined && !isValidDateString(from)) return res.status(400).json({ success: false, message: 'from must be a valid YYYY-MM-DD date' });
-      if (to !== undefined && !isValidDateString(to)) return res.status(400).json({ success: false, message: 'to must be a valid YYYY-MM-DD date' });
+      const { from, to } = await resolveMonthRange(month);
+      matchStage.date = { GTE: from, LTE: to };
     }
 
-    if (rangeFrom || rangeTo) {
-      matchStage.date = {};
-      if (rangeFrom) matchStage.date.$gte = rangeFrom;
-      if (rangeTo) matchStage.date.$lte = rangeTo;
-    }
-
-    const summary = await Attendance.aggregate([
-      { $match: matchStage },
-      {
-        $group: {
-          _id: '$staffId',
-          present: { $sum: { $cond: [{ $eq: ['$status', 'PRESENT'] }, 1, 0] } },
-          absent: { $sum: { $cond: [{ $eq: ['$status', 'ABSENT'] }, 1, 0] } },
-          half_day: { $sum: { $cond: [{ $eq: ['$status', 'HALF_DAY'] }, 1, 0] } },
-          late: { $sum: { $cond: [{ $eq: ['$status', 'LATE'] }, 1, 0] } },
-          on_leave: { $sum: { $cond: [{ $eq: ['$status', 'ON_LEAVE'] }, 1, 0] } },
-          totalMinutes: { $sum: { $ifNull: ['$durationMinutes', 0] } },
-        },
-      },
-      {
-        $lookup: {
-          from: 'users',
-          localField: '_id',
-          foreignField: '_id',
-          as: 'staff',
-        },
-      },
-      { $unwind: '$staff' },
-      {
-        $project: {
-          staffId: '$_id',
-          staffname: '$staff.staffname',
-          email: '$staff.email',
-          role: '$staff.role',
-          department: '$staff.department',
-          present: 1,
-          absent: 1,
-          half_day: 1,
-          late: 1,
-          on_leave: 1,
-          totalHours: { $round: [{ $divide: ['$totalMinutes', 60] }, 2] },
-        },
-      },
-      { $sort: { staffname: 1 } },
-    ]);
-
+    const summary = await reports.attendanceSummary(matchStage);
     return res.json({ success: true, count: summary.length, data: summary });
   } catch (err) {
     logger.error('Summary Error', { error: err.message });
@@ -1073,8 +1016,8 @@ exports.getAttendanceSummary = async (req, res) => {
  */
 exports.getAuditLogs = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canViewTeamAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to view audit logs' });
@@ -1082,19 +1025,19 @@ exports.getAuditLogs = async (req, res) => {
 
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-    const query = { clinicId };
+    const query = { owner_id };
     if (req.query.entityType && ['ATTENDANCE', 'LEAVE_REQUEST', 'LEAVE_POLICY', 'HOLIDAY'].includes(req.query.entityType)) {
       query.entityType = req.query.entityType;
     }
 
     const [data, count] = await Promise.all([
       AttendanceAuditLog.find(query)
-        .populate('actorUserId', 'staffname email role')
-        .populate('targetUserId', 'staffname email role')
+        .include('actorUserId', 'staffname email role')
+        .include('targetUserId', 'staffname email role')
         .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
         .limit(limit),
-      AttendanceAuditLog.countDocuments(query),
+      AttendanceAuditLog.count(query),
     ]);
 
     return res.json({ success: true, page, limit, count, totalPages: Math.ceil(count / limit), data });
@@ -1109,35 +1052,28 @@ exports.getAuditLogs = async (req, res) => {
  */
 exports.exportAttendance = async (req, res) => {
   try {
-    const clinicId = req.clinicId;
-    const policy = await getOrCreatePolicy(clinicId);
+    const owner_id = req.owner_id;
+    const policy = await getOrCreatePolicy(owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canExportReports) {
       return res.status(403).json({ success: false, message: 'Not authorized to export attendance reports' });
     }
 
-    const { format = 'csv', from, to, staffId } = req.query;
+    const { format = 'csv' } = req.query;
     if (!['csv', 'xlsx'].includes(String(format).toLowerCase())) {
       return res.status(400).json({ success: false, message: 'format must be csv or xlsx' });
     }
-    const query = { clinicId };
-    if (staffId) {
-      if (!mongoose.isValidObjectId(staffId)) return res.status(400).json({ success: false, message: 'Invalid staffId' });
-      query.staffId = staffId;
-    }
-    if (from !== undefined && !isValidDateString(from)) return res.status(400).json({ success: false, message: 'Invalid from date' });
-    if (to !== undefined && !isValidDateString(to)) return res.status(400).json({ success: false, message: 'Invalid to date' });
-    if (from || to) {
-      query.date = {};
-      if (from) query.date.$gte = from;
-      if (to) query.date.$lte = to;
-    }
+    const { query, error } = await attendanceFilters(owner_id, req.query);
+    if (error) return res.status(400).json({ success: false, message: error });
 
     const records = await Attendance.find(query)
-      .populate('staffId', 'staffname email role department')
+      .include('staffId', 'staffname email role department')
       .sort({ date: -1, _id: -1 })
-      .limit(5000)
+      .limit(5001)
       .lean();
+    if (records.length > 5000) {
+      return res.status(413).json({ success: false, message: 'More than 5000 records. Narrow the attendance filters.' });
+    }
 
     const headers = ['Date', 'Staff Name', 'Email', 'Role', 'Department', 'Status', 'Leave Portion', 'Clock In', 'Clock Out', 'Duration (min)', 'Note'];
     const rows = records.map((r) => [
@@ -1180,32 +1116,36 @@ exports.exportAttendance = async (req, res) => {
  */
 exports.deleteAttendance = async (req, res) => {
   try {
-    const policy = await getOrCreatePolicy(req.clinicId);
+    const policy = await getOrCreatePolicy(req.owner_id);
     const caps = computeCapabilities(req.user, policy);
     if (!caps.canCorrectAttendance) {
       return res.status(403).json({ success: false, message: 'Not authorized to delete attendance records' });
     }
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    if (!validId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid attendance ID' });
     }
     const record = await Attendance.findOneAndDelete({
       _id: req.params.id,
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
+      leaveRequestId: null,
     });
 
     if (!record) {
+      if (await Attendance.exists({ _id: req.params.id, owner_id: req.owner_id, leaveRequestId: { NE: null } })) {
+        return res.status(409).json({ success: false, message: 'Cancel linked leave before deleting attendance' });
+      }
       return res.status(404).json({ success: false, message: 'Record not found' });
     }
 
     await recordAuditLog({
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       entityType: 'ATTENDANCE',
       entityId: record._id,
       targetUserId: record.staffId,
       actorUserId: req.user._id,
       action: 'ATTENDANCE_DELETED',
       beforeState: { date: record.date, status: record.status },
-      reason: 'Deleted by clinic admin',
+      reason: 'Deleted by clinic founder',
     });
 
     return res.json({ success: true, message: 'Attendance record deleted' });

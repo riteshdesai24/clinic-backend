@@ -1,9 +1,9 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
-const AttachmentSchema = new mongoose.Schema(
+const AttachmentSchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       index: true
@@ -14,7 +14,7 @@ const AttachmentSchema = new mongoose.Schema(
       required: true
     },
     recordId: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       required: true,
       index: true
     },
@@ -38,7 +38,7 @@ const AttachmentSchema = new mongoose.Schema(
       min: 1
     },
     uploadedBy: {
-      type: mongoose.Schema.Types.ObjectId,
+      type: Id,
       ref: 'User',
       required: true
     },
@@ -54,6 +54,6 @@ const AttachmentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-AttachmentSchema.index({ clinicId: 1, recordType: 1, recordId: 1 });
+AttachmentSchema.index({ owner_id: 1, recordType: 1, recordId: 1 });
 
-module.exports = mongoose.model('Attachment', AttachmentSchema);
+module.exports = define('Attachment', AttachmentSchema);

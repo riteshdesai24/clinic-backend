@@ -9,7 +9,7 @@ const upload = multer({
 });
 
 // Create insurance
-router.use(protect, allowRoles('ADMIN', 'STAFF', 'DOCTOR'));
+router.use(protect, allowRoles('Owner', 'Staff', 'Doctor'));
 
 router.post('/', c.create);
 

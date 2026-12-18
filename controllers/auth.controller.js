@@ -1,5 +1,5 @@
 const { expireTrial } = require('../utils/trial');
-const { clinicAdminRoles, isClinicAdminRole } = require('../utils/clinicAdminRoles');
+const { clinicFounderRoles, isClinicFounderRole } = require('../utils/clinicFounderRoles');
 const User = require('../models/User');
 const Clinic = require('../models/Clinic');
 const bcrypt = require('bcryptjs');
@@ -9,10 +9,10 @@ const { buildResetPasswordUrl, escapeHtml } = require('../utils/resetPasswordUrl
 const validatePassword = require('../utils/validatePassword');
 const clinicApiResponse = require('../utils/clinicApiResponse');
 const logger = require('../utils/logger');
-const { normalizeAdminPhone, adminPhoneFilter } = require('../utils/adminPhone');
+const { normalizeFounderPhone, founderPhoneFilter } = require('../utils/founderPhone');
 
 const generateToken = require('../utils/generateToken');
-const { adminAuthResponse } = require('../utils/adminAuthResponse');
+const { founderAuthResponse } = require('../utils/founderAuthResponse');
 
 // ─── Login ────────────────────────────────────────────────────────────────────
 
@@ -36,16 +36,16 @@ exports.login = async (req, res) => {
     const normalizedPhone = typeof loginId === 'string' && loginId.trim().startsWith('+')
       ? `+${loginId.trim().replace(/\D/g, '')}`
       : null;
-    const adminPhone = normalizeAdminPhone(normalizedPhone || loginId);
+    const founderPhone = normalizeFounderPhone(normalizedPhone || loginId);
     const loginFilter = normalizedPhone
       ? { phone: normalizedPhone }
-      : adminPhone
-        ? adminPhoneFilter(adminPhone)
+      : founderPhone
+        ? founderPhoneFilter(founderPhone)
         : { email: String(loginId).trim().toLowerCase() };
     const loginFields = '+password +tokenVersion +logoContentType +logoContent';
     let user = await User.findOne(loginFilter).select(loginFields);
-    if (!user && normalizedPhone && adminPhone) {
-      user = await User.findOne({ role: { $in: clinicAdminRoles }, phone: adminPhone }).select(loginFields);
+    if (!user && normalizedPhone && founderPhone) {
+      user = await User.findOne({ role: { IN: clinicFounderRoles }, phone: founderPhone }).select(loginFields);
     }
 
     if (!user || !(await bcrypt.compare(password, user.password))) {
@@ -66,22 +66,22 @@ exports.login = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Login is disabled for this account.' });
     }
 
-    // ✅ For STAFF/DOCTOR — fetch the ADMIN (clinic owner) to get clinicName + plan
+    // ✅ For Staff/Doctor — fetch the Owner (clinic owner) to get clinicName + plan
     let clinicInfo = null;
-    const isClinicAdmin = isClinicAdminRole(user.role);
-    if (!isClinicAdmin && user.clinicId) {
-      clinicInfo = await User.findById(user.clinicId).select(
+    const isClinicFounder = isClinicFounderRole(user.role);
+    if (!isClinicFounder && user.owner_id) {
+      clinicInfo = await User.findById(user.owner_id).select(
         'clinicName plan planActivatedAt planExpiresAt trialState trialStartedAt phone email address1 address2 address3 country countryId state stateId city cityId pincode +logoContentType +logoContent'
       );
     }
 
-    await expireTrial(isClinicAdmin ? user : clinicInfo);
+    await expireTrial(isClinicFounder ? user : clinicInfo);
     const token = generateToken(user);
     logger.info(`User logged in: ${user._id} role: ${user.role}`);
 
-    const clinicDocument = isClinicAdmin ? await Clinic.findOne({ ownerUserId: user._id }) : null;
-    if (isClinicAdmin) {
-      return res.json(adminAuthResponse({
+    const clinicDocument = isClinicFounder ? await Clinic.findOne({ ownerUserId: user._id }) : null;
+    if (isClinicFounder) {
+      return res.json(founderAuthResponse({
         user,
         clinic: clinicDocument,
         token,
@@ -141,9 +141,9 @@ exports.changePassword = async (req, res) => {
     }
 
     const result = await User.updateOne({ _id: userId, password: user.password }, {
-      $set: { password: await bcrypt.hash(newPassword, 12) },
-      $inc: { tokenVersion: 1 },
-      $unset: { resetPasswordToken: 1, resetPasswordExpire: 1 }
+      SET: { password: await bcrypt.hash(newPassword, 12) },
+      INCREMENT: { tokenVersion: 1 },
+      CLEAR: { resetPasswordToken: 1, resetPasswordExpire: 1 }
     });
     if (!result.modifiedCount) return res.status(409).json({ success: false, message: 'Password already changed' });
 
@@ -244,7 +244,7 @@ exports.resetPassword = async (req, res) => {
 
     const user = await User.findOne({
       resetPasswordToken: hashedToken,
-      resetPasswordExpire: { $gt: Date.now() }
+      resetPasswordExpire: { GT: new Date() }
     });
 
     if (!user) {
@@ -256,10 +256,10 @@ exports.resetPassword = async (req, res) => {
 
     const password = await bcrypt.hash(newPassword, 12);
     const result = await User.updateOne({
-      _id: user._id, resetPasswordToken: hashedToken, resetPasswordExpire: { $gt: Date.now() }
+      _id: user._id, resetPasswordToken: hashedToken, resetPasswordExpire: { GT: new Date() }
     }, {
-      $set: { password }, $inc: { tokenVersion: 1 },
-      $unset: { resetPasswordToken: 1, resetPasswordExpire: 1 }
+      SET: { password }, INCREMENT: { tokenVersion: 1 },
+      CLEAR: { resetPasswordToken: 1, resetPasswordExpire: 1 }
     });
     if (!result.modifiedCount) return res.status(400).json({ success: false, message: 'Invalid or expired reset token' });
 

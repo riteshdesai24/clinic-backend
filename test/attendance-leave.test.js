@@ -2,14 +2,11 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
-const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server-core');
 
 Object.assign(process.env, {
   NODE_ENV: 'test',
   JWT_SECRET: crypto.randomBytes(32).toString('hex'),
   FRONTEND_URL: 'https://test.invalid',
-  MONGO_URI: 'unused',
   SMTP_HOST: 'test.invalid',
   SMTP_USER: 'test',
   SMTP_PASS: 'test',
@@ -17,13 +14,17 @@ Object.assign(process.env, {
   RAZORPAY_KEY_SECRET: 'test',
   RAZORPAY_WEBHOOK_SECRET: 'test',
 });
-delete process.env.SUPER_ADMIN_REGISTRATION_KEY;
 delete process.env.TWILIO_ACCOUNT_SID;
 delete process.env.TWILIO_AUTH_TOKEN;
 
 require('nodemailer').createTransport = () => ({ sendMail: async () => {} });
 
+// Component suite for the underlying attendance workflows only. The production
+// authorization boundary is independently exercised in api.test.js.
+const ceiling = require('../middlewares/rights');
+const isolated = require('node:test').mock.method(ceiling,'permitted',()=>true);
 const app = require('../index');
+isolated.mock.restore();
 const User = require('../models/User');
 const Attendance = require('../models/Attendance');
 const LeaveRequest = require('../models/LeaveRequest');
@@ -36,33 +37,31 @@ const token = require('../utils/generateToken');
 const { formatDateInTimezone, shiftDateString } = require('../utils/attendancePolicy');
 
 let db, server, base;
-let owner, admin, staff1, staff2, docNoPerm, docWithPerm, otherClinicAdmin;
+let owner, founder, staff1, staff2, docNoPerm, docWithPerm, otherClinicFounder;
 
 before(async () => {
-  db = await MongoMemoryServer.create();
-  await mongoose.connect(db.getUri());
-  await mongoose.model('Appointment').init();
+  db = await require('../db/testDatabase')();
   server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   base = 'http://127.0.0.1:' + server.address().port + '/api';
 
   const hash = await bcrypt.hash('Test!Pass123', 4);
-  [owner, otherClinicAdmin] = await User.create([
-    { email: 'owner@clinic1.org', phone: '9111100001', staffname: 'Dr. Owner', role: 'ADMIN_DOCTOR', department: 'Leadership', password: hash, isActive: true },
-    { email: 'admin@clinic2.org', phone: '9222200002', staffname: 'Other Admin', role: 'ADMIN', password: hash, isActive: true },
+  [owner, otherClinicFounder] = await User.create([
+    { email: 'owner@clinic1.org', phone: '9111100001', staffname: 'Dr. Owner', role: 'Owner and Doctor', department: 'Leadership', password: hash, isActive: true },
+    { email: 'founder@clinic2.org', phone: '9222200002', staffname: 'Other Founder', role: 'Owner', password: hash, isActive: true },
   ]);
 
-  admin = await User.create({
-    email: 'admin@clinic1.org', staffname: 'Clinic Admin', clinicId: owner._id,
-    role: 'ADMIN', department: 'Operations', password: hash, isActive: true,
+  founder = await User.create({
+    email: 'founder@clinic1.org', staffname: 'Clinic Founder', owner_id: owner._id,
+    role: 'Owner', department: 'Operations', password: hash, isActive: true,
   });
 
   [staff1, staff2, docNoPerm, docWithPerm] = await User.create([
-    { email: 'staff1@clinic1.org', staffname: 'Ananya Staff', clinicId: owner._id, role: 'STAFF', department: 'Front Desk', password: hash, isActive: true },
-    { email: 'staff2@clinic1.org', staffname: 'Rahul Staff', clinicId: owner._id, role: 'STAFF', department: 'Front Desk', password: hash, isActive: true },
-    { email: 'doc1@clinic1.org', staffname: 'Dr. Plain', clinicId: owner._id, role: 'DOCTOR', department: 'Ortho', registrationNumber: 'D-1', password: hash, isActive: true },
+    { email: 'staff1@clinic1.org', staffname: 'Ananya Staff', owner_id: owner._id, role: 'Staff', department: 'Front Desk', password: hash, isActive: true },
+    { email: 'staff2@clinic1.org', staffname: 'Rahul Staff', owner_id: owner._id, role: 'Staff', department: 'Front Desk', password: hash, isActive: true },
+    { email: 'doc1@clinic1.org', staffname: 'Dr. Plain', owner_id: owner._id, role: 'Doctor', department: 'Ortho', registrationNumber: 'D-1', password: hash, isActive: true },
     {
-      email: 'doc2@clinic1.org', staffname: 'Dr. Lead', clinicId: owner._id, role: 'DOCTOR', department: 'Endo', registrationNumber: 'D-2',
+      email: 'doc2@clinic1.org', staffname: 'Dr. Lead', owner_id: owner._id, role: 'Doctor', department: 'Endo', registrationNumber: 'D-2',
       password: hash, isActive: true,
       accessMatrix: {
         attendance: { report: { scope: 'anyDay' } },
@@ -74,8 +73,7 @@ before(async () => {
 
 after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
-  await mongoose.disconnect();
-  await db?.stop();
+  await db?.end();
 });
 
 async function request(path, expectedStatus, { method, body, auth, parseJson = true } = {}) {
@@ -93,7 +91,7 @@ async function request(path, expectedStatus, { method, body, auth, parseJson = t
   return text ? JSON.parse(text) : null;
 }
 
-test('staff self-service check-in, duplicate guard, live status, check-out, and monthly summary', async () => {
+test('attendance component | staff self-service check-in, duplicate guard, live status, check-out, and monthly summary', async () => {
   const s1Auth = token(staff1);
   // Cannot check out before checking in
   await request('/attendance/clock-out', 404, { auth: s1Auth, body: {} });
@@ -125,7 +123,7 @@ test('staff self-service check-in, duplicate guard, live status, check-out, and 
   assert.ok(csvRes.text.includes("'=cmd|calc") || !csvRes.text.includes(',=cmd|calc'));
 });
 
-test('overnight shift check-out and missed check-out flagging', async () => {
+test('attendance component | overnight shift check-out and missed check-out flagging', async () => {
   const s2Auth = token(staff2);
   const ownerAuth = token(owner);
   const today = formatDateInTimezone(new Date(), 'Asia/Kolkata');
@@ -133,7 +131,7 @@ test('overnight shift check-out and missed check-out flagging', async () => {
 
   // Simulate open overnight shift started 6 hours ago on yesterday's date key
   await Attendance.create({
-    clinicId: owner._id,
+    owner_id: owner._id,
     staffId: staff2._id,
     date: yesterday,
     clockIn: new Date(Date.now() - 6 * 60 * 60 * 1000),
@@ -152,7 +150,7 @@ test('overnight shift check-out and missed check-out flagging', async () => {
   // Now simulate a stale open shift (20 hours old > 14h default missedCheckoutHours)
   const twoDaysAgo = shiftDateString(today, -2);
   const stale = await Attendance.create({
-    clinicId: owner._id,
+    owner_id: owner._id,
     staffId: staff2._id,
     date: twoDaysAgo,
     clockIn: new Date(Date.now() - 20 * 60 * 60 * 1000),
@@ -165,7 +163,7 @@ test('overnight shift check-out and missed check-out flagging', async () => {
   assert.ok(notifs.data.some((n) => n.type === 'MISSED_CHECKOUT'));
 });
 
-test('leave calculation excludes holidays/weekends, validates half-day & overlaps, and manages balances atomically', async () => {
+test('attendance component | leave calculation excludes holidays/weekends, validates half-day & overlaps, and manages balances atomically', async () => {
   const ownerAuth = token(owner);
   const s1Auth = token(staff1);
   const docPermAuth = token(docWithPerm);
@@ -249,7 +247,7 @@ test('leave calculation excludes holidays/weekends, validates half-day & overlap
   });
   await request(`/leaves/${docLeave.data._id}/approve`, 403, { auth: docPermAuth, body: {} });
 
-  // Doctor with perm CAN approve STAFF leave; concurrent approval yields exactly one 200 and one 409
+  // Doctor with perm CAN approve Staff leave; concurrent approval yields exactly one 200 and one 409
   const [resA, resB] = await Promise.all([
     fetch(`${base}/leaves/${applied.data._id}/approve`, { method: 'POST', headers: { authorization: 'Bearer ' + docPermAuth, 'content-type': 'application/json' }, body: '{}' }),
     fetch(`${base}/leaves/${applied.data._id}/approve`, { method: 'POST', headers: { authorization: 'Bearer ' + ownerAuth, 'content-type': 'application/json' }, body: '{}' }),
@@ -260,7 +258,7 @@ test('leave calculation excludes holidays/weekends, validates half-day & overlap
   const bal3 = await request('/leaves/balances/me?year=2032', 200, { auth: s1Auth });
   assert.equal(bal3.balances.PAID.pending, 0);
   assert.equal(bal3.balances.PAID.used, 2);
-  const attMon = await Attendance.findOne({ clinicId: owner._id, staffId: staff1._id, date: '2032-03-08' });
+  const attMon = await Attendance.findOne({ owner_id: owner._id, staffId: staff1._id, date: '2032-03-08' });
   assert.equal(attMon.status, 'ON_LEAVE');
 
   // Reconcile must NOT overwrite ON_LEAVE with ABSENT
@@ -273,6 +271,10 @@ test('leave calculation excludes holidays/weekends, validates half-day & overlap
     method: 'PATCH',
     body: { status: 'ABSENT', reason: 'Attempt override' },
   });
+
+  await request(`/attendance/${attMon._id}`, 409, { auth: ownerAuth, method: 'DELETE' });
+  await request('/attendance/mark', 409, { auth: ownerAuth,
+    body: { staffId: staff1.id, date: attMon.date, status: 'PRESENT' } });
 
   // Reject half1 without reason -> 400; with reason -> 200 + notification
   await request(`/leaves/${half1.data._id}/reject`, 400, { auth: ownerAuth, body: {} });
@@ -289,11 +291,11 @@ test('leave calculation excludes holidays/weekends, validates half-day & overlap
   assert.equal(await Attendance.findById(attMon._id), null);
 });
 
-test('team overview, calendar shortage alerts, policy updates, audit logs, leave attachments, and tenant isolation', async () => {
+test('attendance component | team overview, calendar shortage alerts, policy updates, audit logs, leave attachments, and tenant isolation', async () => {
   const ownerAuth = token(owner);
   const s1Auth = token(staff1);
   const s2Auth = token(staff2);
-  const otherAuth = token(otherClinicAdmin);
+  const otherAuth = token(otherClinicFounder);
   const docPermAuth = token(docWithPerm);
 
   // Update policy
@@ -324,10 +326,10 @@ test('team overview, calendar shortage alerts, policy updates, audit logs, leave
   const cal = await request('/leaves/calendar?month=2032-05', 200, { auth: docPermAuth });
   assert.equal(cal.days['2032-05-12'].pendingCount >= 2, true);
 
-  // Team overview & correction with audit log (only DOCTOR and STAFF counted, not Owner or Owner and Doctor)
+  // Team overview & correction with audit log (only Doctor and Staff counted, not Owner or Owner and Doctor)
   const overview = await request('/attendance/team/overview', 200, { auth: docPermAuth });
   assert.equal(overview.summary.totalStaff, 4);
-  const s1Att = await Attendance.findOne({ clinicId: owner._id, staffId: staff1._id });
+  const s1Att = await Attendance.findOne({ owner_id: owner._id, staffId: staff1._id });
   await request(`/attendance/${s1Att._id}/correct`, 403, {
     auth: docPermAuth, // has report scope only, not edit
     method: 'PATCH',
@@ -356,6 +358,15 @@ test('team overview, calendar shortage alerts, policy updates, audit logs, leave
   await request(`/leaves/${l1.data._id}/attachments`, 200, { auth: docPermAuth });
   await request(`/leaves/${l1.data._id}/attachments`, 200, { auth: ownerAuth });
 
+  const proof = `/leaves/${l1.data._id}/attachments/${up.data[0].id}`;
+  const mine = await request('/leaves/me', 200, { auth: s1Auth });
+  assert.equal(mine.data.find(row => row._id === l1.data._id).attachmentName, 'note.txt');
+  const proofQueue = await request('/leaves', 200, { auth: ownerAuth });
+  assert.equal(proofQueue.data.find(row => row._id === l1.data._id).attachmentId, up.data[0].id);
+  assert.equal((await request(proof, 200, { auth: ownerAuth, parseJson: false })).text, 'Medical note');
+  await request(proof + '/preview', 200, { auth: s1Auth, parseJson: false });
+  await request(proof, 200, { auth: s1Auth, method: 'DELETE' });
+
   // Cross-tenant isolation
   await request(`/leaves/${l1.data._id}/approve`, 404, { auth: otherAuth, body: {} });
   await request(`/attendance/${s1Att._id}/correct`, 404, { auth: otherAuth, method: 'PATCH', body: { status: 'PRESENT', reason: 'Cross-clinic' } });
@@ -367,16 +378,16 @@ test('team overview, calendar shortage alerts, policy updates, audit logs, leave
   await request('/attendance/export?format=xlsx', 200, { auth: ownerAuth, parseJson: false });
 });
 
-test('4-role enforcement: Check-In / Check-Out allowed ONLY for Doctor & Staff, blocked (403) for Owner & Owner and Doctor', async () => {
-  const ownerAuth = token(owner); // ADMIN_DOCTOR -> Owner and Doctor
-  const adminAuth = token(admin); // ADMIN -> Owner
-  const docAuth = token(docNoPerm); // DOCTOR -> Doctor
-  const s2Auth = token(staff2); // STAFF -> Staff
+test('attendance component | 4-role enforcement: Check-In / Check-Out allowed ONLY for Doctor & Staff, blocked (403) for Owner & Owner and Doctor', async () => {
+  const ownerAuth = token(owner); // Owner and Doctor -> Owner and Doctor
+  const founderAuth = token(founder); // Owner -> Owner
+  const docAuth = token(docNoPerm); // Doctor -> Doctor
+  const s2Auth = token(staff2); // Staff -> Staff
 
   // Capabilities endpoint reflects the 4 clean roles and Doctor/Staff-only self punch
-  const adminPolicy = await request('/leave-policies', 200, { auth: adminAuth });
-  assert.equal(adminPolicy.capabilities.roleLabel, 'Owner');
-  assert.equal(adminPolicy.capabilities.canPunchSelf, false);
+  const founderPolicy = await request('/leave-policies', 200, { auth: founderAuth });
+  assert.equal(founderPolicy.capabilities.roleLabel, 'Owner');
+  assert.equal(founderPolicy.capabilities.canPunchSelf, false);
 
   const ownerDocPolicy = await request('/leave-policies', 200, { auth: ownerAuth });
   assert.equal(ownerDocPolicy.capabilities.roleLabel, 'Owner and Doctor');
@@ -386,13 +397,13 @@ test('4-role enforcement: Check-In / Check-Out allowed ONLY for Doctor & Staff, 
   assert.equal(staffPolicy.capabilities.roleLabel, 'Staff');
   assert.equal(staffPolicy.capabilities.canPunchSelf, true);
 
-  // Owner (ADMIN) cannot punch in/out or fetch personal punch dashboard
-  await request('/attendance/clock-in', 403, { auth: adminAuth, body: {} });
-  await request('/attendance/clock-out', 403, { auth: adminAuth, body: {} });
-  await request('/attendance/me/today', 403, { auth: adminAuth });
-  await request('/attendance/me', 403, { auth: adminAuth });
+  // Owner (Owner) cannot punch in/out or fetch personal punch dashboard
+  await request('/attendance/clock-in', 403, { auth: founderAuth, body: {} });
+  await request('/attendance/clock-out', 403, { auth: founderAuth, body: {} });
+  await request('/attendance/me/today', 403, { auth: founderAuth });
+  await request('/attendance/me', 403, { auth: founderAuth });
 
-  // Owner and Doctor (ADMIN_DOCTOR) cannot punch in/out or fetch personal punch dashboard
+  // Owner and Doctor (Owner and Doctor) cannot punch in/out or fetch personal punch dashboard
   await request('/attendance/clock-in', 403, { auth: ownerAuth, body: {} });
   await request('/attendance/clock-out', 403, { auth: ownerAuth, body: {} });
   await request('/attendance/me/today', 403, { auth: ownerAuth });
@@ -404,4 +415,83 @@ test('4-role enforcement: Check-In / Check-Out allowed ONLY for Doctor & Staff, 
   assert.equal(todayBefore.capabilities.canPunchSelf, true);
   await request('/attendance/clock-in', 201, { auth: docAuth, body: {} });
   await request('/attendance/clock-out', 200, { auth: docAuth, body: {} });
+});
+
+test('attendance component | approval preserves worked shifts, pending balances and other dates in a multi-day request', async () => {
+  const auth = token(staff1);
+  const leave = await request('/leaves', 201, { auth, body: {
+    leaveType: 'CASUAL', durationMode: 'MULTI_DAY', startDate: '2034-01-09', endDate: '2034-01-10', reason: 'Travel',
+  } });
+  const key = { owner_id: owner._id, staffId: staff1._id };
+  const balance = () => LeaveBalance.findOne({ ...key, year: 2034 }).lean();
+  const before = await balance();
+  const shift = await Attendance.create({ ...key, date: '2034-01-10', clockIn: new Date('2034-01-10T04:00Z'),
+    clockOut: new Date('2034-01-10T12:00Z'), durationMinutes: 480, status: 'PRESENT' });
+  await request(`/leaves/${leave.data._id}/approve`, 409, { auth: token(owner), body: {} });
+  assert.equal((await LeaveRequest.findById(leave.data._id)).status, 'PENDING');
+  assert.deepEqual(await balance(), before);
+  assert.equal(await Attendance.count({ ...key, date: '2034-01-09' }), 0);
+  assert.deepEqual((await Attendance.findById(shift._id)).toObject(), shift.toObject());
+});
+
+test('attendance component | team filters, checked-out totals and CSV cover the entire filtered result across pages', async () => {
+  const auth = token(owner);
+  for (const [i, status] of ['PRESENT', 'LATE', 'HALF_DAY'].entries()) {
+    await Attendance.create({ owner_id: owner._id, staffId: staff2._id, date: '2035-01-0' + (i + 1),
+      status, clockIn: new Date(), clockOut: i < 2 ? new Date() : null, missedCheckoutFlag: i === 2 });
+  }
+  const filter = 'from=2035-01-01&to=2035-01-03&search=Front&status=CHECKED_OUT';
+  const result = await request('/attendance?page=2&limit=1&' + filter, 200, { auth });
+  assert.equal(result.data.length, 1);
+  assert.deepEqual(result.summary, { total: 2, checkedOut: 2, present: 1, late: 1, absent: 0, onLeave: 0 });
+  const csv = await request('/attendance/export?' + filter, 200, { auth, parseJson: false });
+  assert.equal(csv.text.trim().split('\n').length, 3);
+  assert.doesNotMatch(csv.text, /HALF_DAY/);
+  const missed = await request('/attendance?date=2035-01-03&status=MISSED_CHECKOUT', 200, { auth });
+  assert.equal(missed.data.length, 1);
+  await request('/attendance/export?status=INVALID', 400, { auth });
+  await request('/attendance/export', 403, { auth: token(staff1) });
+});
+
+test('attendance component | manual attendance lifecycle, filtered summary, notifications and invalid time combinations', async () => {
+  const auth = token(owner);
+  const body = { staffId: staff1.id, date: '2036-04-03', status: 'PRESENT', clockOut: '2036-04-03T10:30Z' };
+  await request('/attendance/mark', 400, { auth, body });
+  body.clockIn = '2036-04-03T04:30Z';
+  const marked = await request('/attendance/mark', 200, { auth, body });
+  assert.equal(marked.data.durationMinutes, 360);
+  const history = await request('/attendance/staff/' + staff1.id, 200, { auth });
+  assert.ok(history.data.some(r => r._id === marked.data._id));
+  const summary = await request('/attendance/summary?date=2036-04-03&status=CHECKED_OUT', 200, { auth });
+  assert.equal(summary.data[0].totalHours, 6);
+  const path = '/attendance/' + marked.data._id;
+  const changed = await request(path + '/correct', 200, { auth, method: 'PATCH', body: { clockOut: null, reason: 'Still working' } });
+  assert.equal(changed.data.durationMinutes, null);
+  await request(path, 200, { auth, method: 'DELETE' });
+  const staff = token(staff1);
+  const notices = await request('/notifications', 200, { auth: staff });
+  await request('/notifications/' + notices.data[0]._id + '/read', 200, { auth: staff, method: 'PATCH', body: {} });
+  await request('/notifications/read-all', 200, { auth: staff, method: 'PATCH', body: {} });
+  assert.equal((await request('/notifications', 200, { auth: staff })).unreadCount, 0);
+});
+
+test('attendance component | policy thresholds, holidays and editing a pending leave before withdrawal', async () => {
+  const auth = token(owner);
+  await request('/leave-policies', 400, { auth, method: 'PUT', body: { documentThresholds: { SICK: 0 } } });
+  await request('/leave-policies', 200, { auth, method: 'PUT', body: { documentThresholds: { SICK: 3 } } });
+  assert.equal((await request('/leave-policies', 200, { auth })).data.documentThresholds.SICK, 3);
+  const holiday = await request('/holidays', 201, { auth, body: { date: '2036-01-07', name: 'Clinic holiday' } });
+  assert.equal((await request('/holidays?year=2036', 200, { auth })).count, 1);
+  await request('/holidays/' + holiday.data._id, 200, { auth, method: 'DELETE' });
+  const staff = token(staff2);
+  const leave = await request('/leaves', 201, { auth: staff, body: {
+    leaveType: 'SICK', durationMode: 'FULL_DAY', startDate: '2036-01-07', reason: 'Appointment',
+  } });
+  const path = '/leaves/' + leave.data._id;
+  const edited = await request(path, 200, { auth: staff, method: 'PUT', body: {
+    durationMode: 'HALF_DAY', halfDaySession: 'SECOND_HALF', reason: 'Afternoon appointment',
+  } });
+  assert.equal(edited.data.billableDays, 0.5);
+  await request(path, 200, { auth: staff, method: 'DELETE' });
+  assert.equal((await request('/leaves/balances/me?year=2036', 200, { auth: staff })).balances.SICK.pending, 0);
 });

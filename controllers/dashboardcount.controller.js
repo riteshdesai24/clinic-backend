@@ -34,31 +34,31 @@ const sendAppointmentCounts = async (req, res, requestedPeriod) => {
       });
     }
 
-    const query = { clinicId: req.clinicId };
-    if (req.user.role === 'DOCTOR') query.doctorId = req.user._id;
+    const query = { owner_id: req.owner_id };
+    if (req.user.role === 'Doctor') query.doctorId = req.user._id;
     else if (req.query.doctorId) {
-      if (!require('mongoose').Types.ObjectId.isValid(req.query.doctorId)) {
+      if (!require('../db/id').validId(req.query.doctorId)) {
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });
       }
       const User = require('../models/User');
-      const doctor = await User.findOne({ _id: req.query.doctorId, clinicId: req.clinicId, role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } }).select('_id');
+      const doctor = await User.findOne({ _id: req.query.doctorId, owner_id: req.owner_id, role: { IN: ['Doctor', 'Owner', 'Owner and Doctor'] } }).select('_id');
       if (!doctor) return res.status(404).json({ success: false, message: 'Doctor not found in this clinic' });
       query.doctorId = doctor._id;
     }
 
     const range = getPeriodRange(period);
-    if (range) query.date = { $gte: range.start, $lt: range.end };
+    if (range) query.date = { GTE: range.start, LT: range.end };
 
     const [total, ...counts] = await Promise.all([
-      Appointment.countDocuments(query),
-      ...statuses.map((status) => Appointment.countDocuments({ ...query, status }))
+      Appointment.count(query),
+      ...statuses.map((status) => Appointment.count({ ...query, status }))
     ]);
 
     const byStatus = Object.fromEntries(statuses.map((status, index) => [status, counts[index]]));
 
     return res.json({
       success: true,
-      scope: req.user.role === 'DOCTOR' ? 'DOCTOR' : 'CLINIC',
+      scope: req.user.role === 'Doctor' ? 'Doctor' : 'CLINIC',
       period: period.toUpperCase(),
       total,
       byStatus,

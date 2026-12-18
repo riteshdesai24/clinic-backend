@@ -1,9 +1,9 @@
-const mongoose = require('mongoose');
+const { Table, define, Id } = require('../db/model');
 
 const LEAVE_TYPES = ['CASUAL', 'SICK', 'PAID', 'UNPAID', 'OTHERS'];
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
-const AllowanceMapSchema = new mongoose.Schema(
+const AllowanceMapSchema = new Table(
   {
     CASUAL: { type: Number, min: 0, max: 365, default: 12 },
     SICK: { type: Number, min: 0, max: 365, default: 10 },
@@ -14,10 +14,10 @@ const AllowanceMapSchema = new mongoose.Schema(
   { _id: false }
 );
 
-const LeavePolicySchema = new mongoose.Schema(
+const LeavePolicySchema = new Table(
   {
-    clinicId: {
-      type: mongoose.Schema.Types.ObjectId,
+    owner_id: {
+      type: Id,
       ref: 'User',
       required: true,
       unique: true,
@@ -73,6 +73,11 @@ const LeavePolicySchema = new mongoose.Schema(
       type: [{ type: String, enum: LEAVE_TYPES }],
       default: [...LEAVE_TYPES],
     },
+    documentThresholds: {
+      type: Map,
+      of: { type: Number, min: 1, max: 30 },
+      default: () => ({}),
+    },
     annualAllowances: {
       type: AllowanceMapSchema,
       default: () => ({}),
@@ -81,6 +86,6 @@ const LeavePolicySchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-module.exports = mongoose.model('LeavePolicy', LeavePolicySchema);
+module.exports = define('LeavePolicy', LeavePolicySchema);
 module.exports.LEAVE_TYPES = LEAVE_TYPES;
 module.exports.WEEKDAYS = WEEKDAYS;

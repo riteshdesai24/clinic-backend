@@ -1,19 +1,21 @@
 const { decodeDropdownCode } = require('../utils/dropdownCodes');
-const { clinicAdminRoles } = require('../utils/clinicAdminRoles');
+const { clinicFounderRoles } = require('../utils/clinicFounderRoles');
 const { profileRoleFor, withProfileRole } = require('../utils/publicProfileRole');
 const { readAccessMatrix } = require('../utils/accessMatrix');
 const { isValidAssetUrl } = require('../utils/userProfileFields');
 const readTeamMemberFields = require('../utils/teamMemberFields');
-const mongoSanitize = require('express-mongo-sanitize');
+const unsafeKeys = require('../utils/unsafeKeys');
 const User = require('../models/User');
 const Appointment = require('../models/Appointment');
 const Attachment = require('../models/Attachment');
 const removeRecordAttachments = require('../utils/removeRecordAttachments');
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const fs = require('fs');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 
+const directoryFields='_id staffname firstName lastName specialization available role';
+const directoryEntry=user=>Object.fromEntries(directoryFields.split(' ').map(key=>[key,user[key]]));
 const EXTRA_DOCTOR_FIELDS = [
   'available', 'isDoctorListVisible', 'loginEnabled', 'mobileAppAccessEnabled',
   'isConsultant', 'isOrthodontist', 'isTeleCaller', 'isMarketing', 'isAccountant',
@@ -32,9 +34,13 @@ const teamInvitation = require('../utils/teamInvitation');
 
 exports.create = async (req, res) => {
   try {
-    if (req.body && mongoSanitize.has(req.body)) {
+    if (req.body && unsafeKeys(req.body)) {
       await discardProfileUpload(req.file);
       return res.status(400).json({ success: false, message: 'Invalid request keys' });
+    }
+    if(req.user.role==='Staff' && ['accessMatrix','profileRole','role','roles','rights','tokenVersion','loginEnabled','isActive','owner_id'].some(k=>Object.hasOwn(req.body,k))){
+      await discardProfileUpload(req.file);
+      return res.status(403).json({success:false,message:'Cannot grant permissions'});
     }
     const access = readAccessMatrix(req);
     if (access.status) {
@@ -88,19 +94,19 @@ exports.create = async (req, res) => {
       });
     }
 
-    const clinicId = req.clinicId;
+    const owner_id = req.owner_id;
 
-    // ✅ Fetch ADMIN user as clinic — clinicId in token = ADMIN's _id
-    const admin = await User.findOne({
-      _id: clinicId,
-      role: { $in: ['ADMIN', 'ADMIN_DOCTOR'] }
+    // ✅ Fetch Owner user as clinic — owner_id in token = Owner's _id
+    const founder = await User.findOne({
+      _id: owner_id,
+      role: { IN: ['Owner', 'Owner and Doctor'] }
     }).select('clinicName email');
 
-    if (!admin) {
+    if (!founder) {
       await discardProfileUpload(req.file);
       return res.status(404).json({
         success: false,
-        message: 'Clinic admin not found'
+        message: 'Clinic founder not found'
       });
     }
 
@@ -116,12 +122,12 @@ exports.create = async (req, res) => {
     const doctor = await User.create({
       ...readTeamMemberFields(req.body),
       ...(access.value && { accessMatrix: access.value }),
-      clinicId, // ✅ ADMIN's _id
+      owner_id, // ✅ Owner's _id
       staffname: staffname.trim(),
       email: email.trim().toLowerCase(),
       phone: phone?.trim(),
       ...invitation.fields,
-      role: 'DOCTOR',
+      role: 'Doctor',
       profilePic,
       specialization: specialization?.trim(),
       registrationNumber,
@@ -131,7 +137,7 @@ exports.create = async (req, res) => {
     // ✅ Non-blocking — doctor is created even if email fails
     invitation.send(doctor.email, {
       name: doctor.staffname,
-      clinicName: admin.clinicName,
+      clinicName: founder.clinicName,
       role: doctor.role
     }).catch((emailErr) => {
       logger.error('Doctor welcome email failed', {
@@ -140,14 +146,14 @@ exports.create = async (req, res) => {
       });
     });
 
-    logger.info(`Doctor created: ${doctor._id} for clinic admin: ${clinicId}`);
+    logger.info(`Doctor created: ${doctor._id} for clinic founder: ${owner_id}`);
 
     const { password: _pw, resetPasswordToken, resetPasswordExpire, ...safeDoctor } = withProfileRole(doctor);
 
     return res.status(201).json({
       success: true,
       message: 'Doctor created successfully. Password setup link sent via email.',
-      data: safeDoctor
+      data: req.user.role==='Staff'?directoryEntry(doctor):safeDoctor
     });
 
   } catch (err) {
@@ -182,11 +188,10 @@ exports.list = async (req, res) => {
     const pageLimit = Math.min(Math.max(parseInt(limit) || 10, 1), 100);
 
     const query = {
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       isActive: true,
-      isDeleted: { $ne: true },
-      role: 'DOCTOR',
-      profileRole: { $ne: 'Owner and Doctor' }
+      isDeleted: { NE: true },
+      role: { IN: ['Owner','Owner and Doctor','Doctor'] }
     };
 
     if (specialization !== undefined) {
@@ -199,7 +204,7 @@ exports.list = async (req, res) => {
     }
 
     const { term, regex } = parseAutocompleteQuery({ search });
-    if (term) query.$or = ['staffname', 'email', 'phone', 'specialization'].map(field => ({ [field]: regex }));
+    if (term) query.OR = ['staffname', 'email', 'phone', 'specialization'].map(field => ({ [field]: regex }));
 
     if (active !== undefined) {
       if (!['true', 'false'].includes(String(active))) {
@@ -209,22 +214,22 @@ exports.list = async (req, res) => {
     }
 
     if (cursor) {
-      if (!mongoose.Types.ObjectId.isValid(cursor)) {
+      if (!validId(cursor)) {
         return res.status(400).json({ success: false, message: 'Invalid cursor' });
       }
       query._id = sort === 'asc'
-        ? { $gt: new mongoose.Types.ObjectId(cursor) }
-        : { $lt: new mongoose.Types.ObjectId(cursor) };
+        ? { GT: String(cursor) }
+        : { LT: String(cursor) };
     }
 
     const page = cursor || req.query.page === undefined ? null : Math.max(parseInt(req.query.page, 10) || 1, 1);
     const [doctors, totalRecords] = await Promise.all([
       User.find(query)
-        .select('-password -resetPasswordToken -resetPasswordExpire')
+        .select(req.user.role==='Staff'?directoryFields:'-password -resetPasswordToken -resetPasswordExpire')
         .sort({ _id: sort === 'asc' ? 1 : -1 })
         .skip(page === null ? 0 : (page - 1) * pageLimit)
         .limit(pageLimit + 1),
-      page === null ? null : User.countDocuments(query)
+      page === null ? null : User.count(query)
     ]);
 
     const hasNextPage = doctors.length > pageLimit;
@@ -251,16 +256,16 @@ exports.autocomplete = async (req, res) => {
   try {
     const { term, regex, limit } = parseAutocompleteQuery(req.query);
     const clinicDoctors = {
-      $or: [
-        { clinicId: req.clinicId, role: 'DOCTOR' },
-        { _id: req.clinicId, role: { $in: clinicAdminRoles } }
+      OR: [
+        { owner_id: req.owner_id, role: 'Doctor' },
+        { _id: req.owner_id, role: { IN: clinicFounderRoles } }
       ]
     };
     const conditions = [clinicDoctors];
     if (term) {
       conditions.push(
         {
-          $or: [
+          OR: [
             { staffname: regex },
             { firstName: regex },
             { lastName: regex },
@@ -270,7 +275,7 @@ exports.autocomplete = async (req, res) => {
         }
       );
     }
-    const doctors = await User.find({ isDeleted: { $ne: true }, isActive: true, $and: conditions })
+    const doctors = await User.find({ isDeleted: { NE: true }, isActive: true, AND: conditions })
       .select('staffname firstName lastName email phone specialization available role profileRole')
       .sort({ staffname: 1 })
       .limit(limit)
@@ -301,32 +306,33 @@ exports.getById = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid doctor ID' });
     }
 
     const doctor = await User.findOne({
       _id: id,
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       isActive: true,
-      isDeleted: { $ne: true },
-      $or: [
-        { role: 'DOCTOR' },
-        { role: 'ADMIN_DOCTOR' },
-        { role: 'ADMIN' }
+      isDeleted: { NE: true },
+      OR: [
+        { role: 'Doctor' },
+        { role: 'Owner and Doctor' },
+        { role: 'Owner' }
       ]
-    }).select('-password -resetPasswordToken -resetPasswordExpire');
+    }).select(req.user.role==='Staff'?directoryFields:'-password -resetPasswordToken -resetPasswordExpire');
 
     if (!doctor) {
       return res.status(404).json({ success: false, message: 'Doctor not found' });
     }
 
+    if(req.user.role==='Staff')return res.json({success:true,data:{doctor:directoryEntry(doctor)}});
     const [total, completed, pending, cancelled, documents] = await Promise.all([
-      Appointment.countDocuments({ clinicId: req.clinicId, doctorId: doctor._id }),
-      Appointment.countDocuments({ clinicId: req.clinicId, doctorId: doctor._id, status: 'COMPLETED' }),
-      Appointment.countDocuments({ clinicId: req.clinicId, doctorId: doctor._id, status: 'PENDING' }),
-      Appointment.countDocuments({ clinicId: req.clinicId, doctorId: doctor._id, status: 'CANCELLED' }),
-      Attachment.find({ clinicId: req.clinicId, recordType: 'doctor', recordId: doctor._id })
+      Appointment.count({ owner_id: req.owner_id, doctorId: doctor._id }),
+      Appointment.count({ owner_id: req.owner_id, doctorId: doctor._id, status: 'COMPLETED' }),
+      Appointment.count({ owner_id: req.owner_id, doctorId: doctor._id, status: 'PENDING' }),
+      Appointment.count({ owner_id: req.owner_id, doctorId: doctor._id, status: 'CANCELLED' }),
+      Attachment.find({ owner_id: req.owner_id, recordType: 'doctor', recordId: doctor._id })
         .select('originalName contentType size uploadedBy createdAt')
         .sort({ createdAt: -1, _id: -1 })
         .lean()
@@ -360,9 +366,13 @@ exports.getById = async (req, res) => {
 
 exports.update = async (req, res) => {
   try {
-    if (req.body && mongoSanitize.has(req.body)) {
+    if (req.body && unsafeKeys(req.body)) {
       await discardProfileUpload(req.file);
       return res.status(400).json({ success: false, message: 'Invalid request keys' });
+    }
+    if(req.user.role==='Staff' && ['accessMatrix','profileRole','role','roles','rights','tokenVersion','loginEnabled','isActive','owner_id'].some(k=>Object.hasOwn(req.body,k))){
+      await discardProfileUpload(req.file);
+      return res.status(403).json({success:false,message:'Cannot grant permissions'});
     }
     const access = readAccessMatrix(req);
     if (access.status) {
@@ -372,7 +382,7 @@ exports.update = async (req, res) => {
 
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       await discardProfileUpload(req.file);
       return res.status(400).json({ success: false, message: 'Invalid doctor ID' });
     }
@@ -428,7 +438,7 @@ exports.update = async (req, res) => {
 
       const emailExists = await User.findOne({
         email: safeUpdates.email,
-        _id: { $ne: id }
+        _id: { NE: id }
       });
       if (emailExists) {
         await discardProfileUpload(req.file);
@@ -437,17 +447,17 @@ exports.update = async (req, res) => {
     }
 
     const doctor = await User.findOneAndUpdate(
-      { _id: id, clinicId: req.clinicId, role: access.value ? 'DOCTOR' : { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] } },
+      { _id: id, owner_id: req.owner_id, role: access.value ? 'Doctor' : { IN: ['Doctor', 'Owner', 'Owner and Doctor'] } },
       safeUpdates,
       { returnDocument: 'after', runValidators: true }
-    ).select('-password -resetPasswordToken -resetPasswordExpire');
+    ).select(req.user.role==='Staff'?directoryFields:'-password -resetPasswordToken -resetPasswordExpire');
 
     if (!doctor) {
       await discardProfileUpload(req.file);
       return res.status(404).json({ success: false, message: 'Doctor not found' });
     }
 
-    logger.info(`Doctor updated: ${id} by admin: ${req.user._id}`);
+    logger.info(`Doctor updated: ${id} by founder: ${req.user._id}`);
 
     return res.json({
       success: true,
@@ -475,12 +485,12 @@ exports.remove = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid doctor ID' });
     }
 
-    const appointmentCount = await Appointment.countDocuments({
-      clinicId: req.clinicId,
+    const appointmentCount = await Appointment.count({
+      owner_id: req.owner_id,
       doctorId: id
     });
 
@@ -493,17 +503,17 @@ exports.remove = async (req, res) => {
 
     const doctor = await User.findOneAndDelete({
       _id: id,
-      clinicId: req.clinicId,
-      role: 'DOCTOR'
+      owner_id: req.owner_id,
+      role: 'Doctor'
     });
 
     if (!doctor) {
       return res.status(404).json({ success: false, message: 'Doctor not found' });
     }
 
-    await removeRecordAttachments({ clinicId: req.clinicId, recordType: 'doctor', recordId: doctor._id });
+    await removeRecordAttachments({ owner_id: req.owner_id, recordType: 'doctor', recordId: doctor._id });
 
-    logger.info(`Doctor deleted: ${id} by admin: ${req.user._id}`);
+    logger.info(`Doctor deleted: ${id} by founder: ${req.user._id}`);
 
     return res.json({
       success: true,

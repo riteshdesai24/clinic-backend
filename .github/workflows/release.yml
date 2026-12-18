@@ -1,0 +1,129 @@
+name: Release to Hostinger
+
+# Builds the Angular frontend, bundles it with this backend into one package,
+# deploys it to rdtechnologies.org and checks the live site.
+# Called by the CI/CD workflows of clinic-backend (main) and clinic-frontend (Prod),
+# or run by hand from the Actions tab.
+
+on:
+  workflow_call:
+    inputs:
+      backend-ref:
+        description: clinic-backend branch, tag or commit
+        type: string
+        default: main
+      frontend-ref:
+        description: clinic-frontend branch, tag or commit
+        type: string
+        default: Prod
+    secrets:
+      HOSTINGER_API_TOKEN:
+        required: true
+      PRIMEUI_LICENSE_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      backend-ref:
+        description: clinic-backend branch, tag or commit
+        type: string
+        default: main
+      frontend-ref:
+        description: clinic-frontend branch, tag or commit
+        type: string
+        default: Prod
+
+# One release at a time; a queued release waits instead of cancelling a running one.
+concurrency:
+  group: hostinger-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DOMAIN: rdtechnologies.org
+  HOSTINGER_CLI_VERSION: 10.1.3
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # package-hostinger.py expects the two repositories side by side in this layout.
+      - name: Checkout backend
+        uses: actions/checkout@v4
+        with:
+          repository: riteshdesai24/clinic-backend
+          ref: ${{ inputs.backend-ref }}
+          path: clinic-backend/clinic-backend
+
+      - name: Checkout frontend
+        uses: actions/checkout@v4
+        with:
+          repository: riteshdesai24/clinic-frontend
+          ref: ${{ inputs.frontend-ref }}
+          path: clinic-frontend/clinic-frontend
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: clinic-frontend/clinic-frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: clinic-frontend/clinic-frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: clinic-frontend/clinic-frontend
+        env:
+          PRIMEUI_LICENSE_KEY: ${{ secrets.PRIMEUI_LICENSE_KEY }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package release
+        working-directory: clinic-backend/clinic-backend
+        run: |
+          python3 scripts/package-hostinger.py
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          unzip -q clinic-hostinger.zip -d "$GITHUB_WORKSPACE/release"
+          test -f "$GITHUB_WORKSPACE/release/index.js"
+          test -f "$GITHUB_WORKSPACE/release/public/index.html"
+          if find "$GITHUB_WORKSPACE/release" -name '.env*' | grep -q .; then
+            echo 'Refusing to deploy: the package contains a .env file.'
+            exit 1
+          fi
+
+      - name: Install Hostinger CLI
+        # The install script verifies the download against the published SHA-256 checksum.
+        env:
+          HOSTINGER_VERSION: ${{ env.HOSTINGER_CLI_VERSION }}
+        run: |
+          curl -fsSL https://github.com/hostinger/api-cli/releases/latest/download/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Deploy to Hostinger
+        working-directory: ${{ github.workspace }}
+        env:
+          HOSTINGER_API_TOKEN: ${{ secrets.HOSTINGER_API_TOKEN }}
+          MESSAGE: "${{ github.repository }}@${{ github.sha }} (backend ${{ inputs.backend-ref }}, frontend ${{ inputs.frontend-ref }})"
+        run: |
+          hostinger up release \
+            --domain "$DOMAIN" \
+            --type nodejs --source upload \
+            --app-type express --entry-file index.js --node-version 24 \
+            --message "${MESSAGE:0:500}" \
+            --yes --no-input --format json
+
+      - name: Check the live site
+        run: |
+          for attempt in $(seq 1 18); do
+            web=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$DOMAIN/" || true)
+            api=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$DOMAIN/api" || true)
+            auth=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$DOMAIN/api/founder/profile" || true)
+            echo "attempt $attempt: / $web, /api $api, /api/founder/profile $auth"
+            if [ "$web" = 200 ] && [ "$api" = 200 ] && [ "$auth" = 401 ]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'The live site did not come up healthy after the deploy.'
+          exit 1

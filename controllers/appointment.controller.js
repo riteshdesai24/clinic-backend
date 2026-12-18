@@ -1,10 +1,10 @@
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
-const { isClinicAdminRole } = require('../utils/clinicAdminRoles');
+const { isClinicFounderRole } = require('../utils/clinicFounderRoles');
 const Appointment = require('../models/Appointment');
 const TreatmentCategory = require('../models/TreatmentCategory');
 const Patient = require('../models/Patient');
 const User = require('../models/User');
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const logger = require('../utils/logger');
 const twilio = require('twilio');
 
@@ -65,9 +65,9 @@ async function sendWhatsApp(to, body) {
 
 // ─── Create Appointment ────────────────────────────────────────────────────
 
-function findTreatmentCategory(id, clinicId) {
-  if (!mongoose.isValidObjectId(id)) return null;
-  return TreatmentCategory.findOne({ _id: id, clinicId }).select('setAppointmentDuration durationMinutes');
+function findTreatmentCategory(id, owner_id) {
+  if (!validId(id)) return null;
+  return TreatmentCategory.findOne({ _id: id, owner_id }).select('setAppointmentDuration durationMinutes');
 }
 
 exports.create = async (req, res) => {
@@ -82,10 +82,10 @@ exports.create = async (req, res) => {
       });
     }
 
-    // ✅ Validate ObjectIds
-    if (!mongoose.Types.ObjectId.isValid(doctorId))
+    // ✅ Validate IDs
+    if (!validId(doctorId))
       return res.status(400).json({ success: false, message: 'Invalid doctorId' });
-    if (!mongoose.Types.ObjectId.isValid(patientId))
+    if (!validId(patientId))
       return res.status(400).json({ success: false, message: 'Invalid patientId' });
 
     // ✅ Validate date
@@ -110,7 +110,7 @@ exports.create = async (req, res) => {
       return res.status(400).json({ success: false, message: 'New appointments must be PENDING or CONFIRMED' });
     }
 
-    const category = treatmentCategoryId == null ? null : await findTreatmentCategory(treatmentCategoryId, req.clinicId);
+    const category = treatmentCategoryId == null ? null : await findTreatmentCategory(treatmentCategoryId, req.owner_id);
     if (treatmentCategoryId != null && !category) {
       return res.status(400).json({ success: false, message: 'Select a treatment category from this clinic.' });
     }
@@ -124,8 +124,8 @@ exports.create = async (req, res) => {
     // ✅ Verify doctor belongs to this clinic
     const doctor = await User.findOne({
       _id: doctorId,
-      clinicId: req.clinicId,
-      role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] },
+      owner_id: req.owner_id,
+      role: { IN: ['Doctor', 'Owner', 'Owner and Doctor'] },
       isActive: true
     });
     if (!doctor)
@@ -134,7 +134,7 @@ exports.create = async (req, res) => {
     // ✅ Verify patient belongs to this clinic
     const patient = await Patient.findOne({
       _id: patientId,
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       isActive: true
     });
     if (!patient)
@@ -142,11 +142,11 @@ exports.create = async (req, res) => {
 
     // ✅ Conflict check: same doctor, same date+time, not cancelled
     const conflict = await Appointment.findOne({
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       doctorId,
       date: appointmentDate,
       time,
-      status: { $nin: ['CANCELLED'] }
+      status: { NOT_IN: ['CANCELLED'] }
     });
     if (conflict)
       return res.status(409).json({
@@ -155,7 +155,8 @@ exports.create = async (req, res) => {
       });
 
     const appointment = await Appointment.create({
-      clinicId: req.clinicId,
+      enteredBy: req.user._id,
+      owner_id: req.owner_id,
       doctorId,
       patientId,
       date: appointmentDate,
@@ -170,10 +171,10 @@ exports.create = async (req, res) => {
     });
 
     const populated = await Appointment.findById(appointment._id)
-      .populate('doctorId', 'staffname specialization phone')
-      .populate('patientId', 'title firstName middleName lastName suffix phone');
+      .include('doctorId', 'staffname specialization phone')
+      .include('patientId', 'title firstName middleName lastName suffix phone');
 
-    logger.info(`Appointment created: ${appointment._id} for clinic: ${req.clinicId}`);
+    logger.info(`Appointment created: ${appointment._id} for clinic: ${req.owner_id}`);
 
     // ✅ Send WhatsApp to patient and doctor
     const dateStr = appointmentDate.toDateString();
@@ -220,18 +221,18 @@ exports.getAll = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Use either period or date, not both' });
     }
 
-    const query = { clinicId: req.clinicId };
+    const query = { owner_id: req.owner_id };
 
-    if (req.user.role === 'DOCTOR') {
+    if (req.user.role === 'Doctor') {
       query.doctorId = req.user._id;
     } else if (doctorId) {
-      if (!mongoose.Types.ObjectId.isValid(doctorId))
+      if (!validId(doctorId))
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });
       query.doctorId = doctorId;
     }
 
     if (patientId) {
-      if (!mongoose.Types.ObjectId.isValid(patientId))
+      if (!validId(patientId))
         return res.status(400).json({ success: false, message: 'Invalid patientId' });
       query.patientId = patientId;
     }
@@ -244,7 +245,7 @@ exports.getAll = async (req, res) => {
         query.waitlist = true;
       } else if (requestedStatus === 'PE') {
         query.status = 'PENDING';
-        query.waitlist = { $ne: true };
+        query.waitlist = { NE: true };
       } else if (!validStatuses.includes(normalizedStatus)) {
         return res.status(400).json({ success: false, message: 'Invalid status value' });
       } else {
@@ -257,7 +258,7 @@ exports.getAll = async (req, res) => {
     if (period) {
       from = periodStart(period);
       to = periodEnd(period, from);
-      query.date = { $gte: from, $lte: to };
+      query.date = { GTE: from, LTE: to };
     } else if (date) {
       if (typeof date !== 'string') {
         return res.status(400).json({ success: false, message: 'Invalid date format' });
@@ -268,8 +269,8 @@ exports.getAll = async (req, res) => {
       const dayStart = new Date(Date.UTC(parsedDate.getUTCFullYear(), parsedDate.getUTCMonth(), parsedDate.getUTCDate()));
       const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000 - 1);
       query.date = {
-        $gte: dayStart,
-        $lte: dayEnd
+        GTE: dayStart,
+        LTE: dayEnd
       };
     }
 
@@ -277,44 +278,44 @@ exports.getAll = async (req, res) => {
     if (req.query.tab === 'UPCOMING') {
       const startOfDay = new Date();
       startOfDay.setUTCHours(0, 0, 0, 0);
-      filters.push({ status: { $in: ['PENDING', 'CONFIRMED'] }, date: { $gte: startOfDay } });
+      filters.push({ status: { IN: ['PENDING', 'CONFIRMED'] }, date: { GTE: startOfDay } });
     }
     const statusFilters = typeof req.query.filterStatuses === 'string' ? req.query.filterStatuses.split(',') : [];
     const statusOptions = {
-      PE: { status: 'PENDING', waitlist: { $ne: true } },
-      CF: { status: 'CONFIRMED', waitlist: { $ne: true } },
+      PE: { status: 'PENDING', waitlist: { NE: true } },
+      CF: { status: 'CONFIRMED', waitlist: { NE: true } },
       WL: { waitlist: true },
-      COMPLETED: { status: 'COMPLETED', waitlist: { $ne: true } },
-      CANCELLED: { status: 'CANCELLED', waitlist: { $ne: true } }
+      COMPLETED: { status: 'COMPLETED', waitlist: { NE: true } },
+      CANCELLED: { status: 'CANCELLED', waitlist: { NE: true } }
     };
     if (statusFilters.length) {
       if (statusFilters.some(value => !Object.hasOwn(statusOptions, value))) {
         return res.status(400).json({ success: false, message: 'Invalid appointment filter status' });
       }
-      filters.push({ $or: statusFilters.map(value => statusOptions[value]) });
+      filters.push({ OR: statusFilters.map(value => statusOptions[value]) });
     }
     const { term, regex } = parseAutocompleteQuery({ search });
     if (term) {
       const [patients, doctors] = await Promise.all([
-        Patient.distinct('_id', { clinicId: req.clinicId, $or: [
+        Patient.distinct('_id', { owner_id: req.owner_id, OR: [
           { firstName: regex }, { lastName: regex },
-          { $expr: { $regexMatch: { input: { $concat: [{ $ifNull: ['$firstName', ''] }, ' ', { $ifNull: ['$lastName', ''] }] }, regex: regex.source, options: 'i' } } }
+          { EXPR: { fullName: regex.source } }
         ] }),
-        User.distinct('_id', { clinicId: req.clinicId, staffname: regex })
+        User.distinct('_id', { owner_id: req.owner_id, staffname: regex })
       ]);
-      filters.push({ $or: [{ status: regex }, { notes: regex }, { patientId: { $in: patients } }, { doctorId: { $in: doctors } }] });
+      filters.push({ OR: [{ status: regex }, { notes: regex }, { patientId: { IN: patients } }, { doctorId: { IN: doctors } }] });
     }
-    if (filters.length) query.$and = filters;
+    if (filters.length) query.AND = filters;
 
     const [data, count] = await Promise.all([
       Appointment.find(query)
-        .populate('doctorId', 'staffname specialization')
-        .populate('patientId', 'firstName middleName lastName phone age gender')
-        .populate('treatmentId', 'diagnosis medicines')
+        .include('doctorId', 'staffname specialization')
+        .include('patientId', 'firstName middleName lastName phone age gender')
+        .include('treatmentId', 'diagnosis medicines')
         .sort({ createdAt: -1, _id: -1 })
         .skip((pageNum - 1) * pageLimit)
         .limit(pageLimit),
-      Appointment.countDocuments(query)
+      Appointment.count(query)
     ]);
 
     return res.json({
@@ -339,19 +340,19 @@ exports.getById = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id))
+    if (!validId(id))
       return res.status(400).json({ success: false, message: 'Invalid appointment ID' });
 
     const query = {
       _id: id,
-      clinicId: req.clinicId
+      owner_id: req.owner_id
     };
-    if (req.user.role === 'DOCTOR') query.doctorId = req.user._id;
+    if (req.user.role === 'Doctor') query.doctorId = req.user._id;
 
     const appointment = await Appointment.findOne(query)
-      .populate('doctorId', 'staffname specialization phone email')
-      .populate('patientId', 'title firstName middleName lastName suffix phone age gender email address medicalHistory')
-      .populate({
+      .include('doctorId', 'staffname specialization phone email')
+      .include('patientId', 'title firstName middleName lastName suffix phone age gender email address medicalHistory')
+      .include({
         path: 'treatmentId',
         populate: { path: 'doctorId', select: 'staffname specialization' }
       });
@@ -373,23 +374,33 @@ exports.update = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id))
+    if (!validId(id))
       return res.status(400).json({ success: false, message: 'Invalid appointment ID' });
 
+    if (req.user.role === 'Doctor' || (req.user.role==='Owner and Doctor' && String(req.body.status).toUpperCase()==='COMPLETED')) {
+      if(Object.keys(req.body).length!==1 || String(req.body.status).toUpperCase()!=='COMPLETED')
+        return res.status(403).json({success:false,message:'Completion must be a separate operation'});
+      const assigned={_id:id,owner_id:req.owner_id,doctorId:req.user._id};
+      const result=await Appointment.findOneAndUpdate({...assigned,status:{IN:['PENDING','CONFIRMED']}},
+        {SET:{status:'COMPLETED'}},{returnDocument:'after'});
+      if(result) return res.json({success:true,data:result});
+      if(!await Appointment.exists(assigned))return res.status(404).json({success:false,message:'Appointment not found'});
+      return res.status(409).json({success:false,message:'Appointment is already closed'});
+    }
     // ✅ Strip fields that must never be changed via this endpoint
     const allowed = ['doctorId', 'patientId', 'date', 'time', 'notes', 'status', 'durationMinutes',
       'reason', 'type', 'waitlist', 'treatmentCategoryId'];
     const safeUpdates = Object.fromEntries(allowed.filter(key => Object.hasOwn(req.body, key))
       .map(key => [key, req.body[key]]));
 
-    const existingQuery = { _id: id, clinicId: req.clinicId };
-    if (req.user.role === 'DOCTOR') existingQuery.doctorId = req.user._id;
+    const existingQuery = { _id: id, owner_id: req.owner_id };
+    if (req.user.role === 'Doctor') existingQuery.doctorId = req.user._id;
     const existingAppointment = await Appointment.findOne(existingQuery);
     if (!existingAppointment) {
       return res.status(404).json({ success: false, message: 'Appointment not found' });
     }
 
-    if (req.user.role === 'DOCTOR' && safeUpdates.doctorId !== undefined && String(safeUpdates.doctorId) !== String(req.user._id)) {
+    if (req.user.role === 'Doctor' && safeUpdates.doctorId !== undefined && String(safeUpdates.doctorId) !== String(req.user._id)) {
       return res.status(403).json({ success: false, message: 'Doctors cannot reassign appointments to another doctor' });
     }
 
@@ -402,7 +413,7 @@ exports.update = async (req, res) => {
 
     if (safeUpdates.treatmentCategoryId === '') safeUpdates.treatmentCategoryId = null;
     if (safeUpdates.treatmentCategoryId != null) {
-      const category = await findTreatmentCategory(safeUpdates.treatmentCategoryId, req.clinicId);
+      const category = await findTreatmentCategory(safeUpdates.treatmentCategoryId, req.owner_id);
       if (!category) return res.status(400).json({ success: false, message: 'Select a treatment category from this clinic.' });
       if (String(existingAppointment.treatmentCategoryId) !== String(category._id) &&
           safeUpdates.durationMinutes === undefined && category.setAppointmentDuration) {
@@ -423,13 +434,13 @@ exports.update = async (req, res) => {
     }
 
     if (safeUpdates.doctorId) {
-      if (!mongoose.Types.ObjectId.isValid(safeUpdates.doctorId)) {
+      if (!validId(safeUpdates.doctorId)) {
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });
       }
       const doctor = await User.findOne({
         _id: safeUpdates.doctorId,
-        clinicId: req.clinicId,
-        role: { $in: ['DOCTOR', 'ADMIN', 'ADMIN_DOCTOR'] },
+        owner_id: req.owner_id,
+        role: { IN: ['Doctor', 'Owner', 'Owner and Doctor'] },
         isActive: true
       }).select('_id');
       if (!doctor) return res.status(404).json({ success: false, message: 'Doctor not found in this clinic' });
@@ -439,10 +450,10 @@ exports.update = async (req, res) => {
     }
 
     if (safeUpdates.patientId) {
-      if (!mongoose.Types.ObjectId.isValid(safeUpdates.patientId)) {
+      if (!validId(safeUpdates.patientId)) {
         return res.status(400).json({ success: false, message: 'Invalid patientId' });
       }
-      const patient = await Patient.findOne({ _id: safeUpdates.patientId, clinicId: req.clinicId, isActive: true }).select('_id');
+      const patient = await Patient.findOne({ _id: safeUpdates.patientId, owner_id: req.owner_id, isActive: true }).select('_id');
       if (!patient) return res.status(404).json({ success: false, message: 'Patient not found in this clinic' });
       if (existingAppointment.treatmentId && patient._id.toString() !== existingAppointment.patientId.toString()) {
         return res.status(409).json({ success: false, message: 'Cannot reassign an appointment after treatment is recorded' });
@@ -460,6 +471,8 @@ exports.update = async (req, res) => {
         safeUpdates.status = ({ PE: 'PENDING', CF: 'CONFIRMED', CO: 'COMPLETED' })[requestedStatus] || requestedStatus;
         if (requestedStatus === 'PE' || requestedStatus === 'CF') safeUpdates.waitlist = false;
       }
+      if(safeUpdates.status==='COMPLETED') return res.status(403).json({success:false,message:'Assigned clinician required'});
+      if(['CANCELLED','COMPLETED'].includes(existingAppointment.status))return res.status(409).json({success:false,message:'Appointment is closed'});
       if (!validStatuses.includes(safeUpdates.status))
         return res.status(400).json({
           success: false,
@@ -480,7 +493,7 @@ exports.update = async (req, res) => {
     if (safeUpdates.time !== undefined && (typeof safeUpdates.time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(safeUpdates.time)))
       return res.status(400).json({ success: false, message: 'Time must be a valid 24-hour time in HH:MM format' });
 
-    if (safeUpdates.doctorId && !mongoose.Types.ObjectId.isValid(safeUpdates.doctorId))
+    if (safeUpdates.doctorId && !validId(safeUpdates.doctorId))
       return res.status(400).json({ success: false, message: 'Invalid doctorId' });
 
     // ✅ If date or time is being changed, re-check for conflicts
@@ -490,12 +503,12 @@ exports.update = async (req, res) => {
       const checkDoctor = safeUpdates.doctorId || existingAppointment.doctorId;
 
       const conflict = await Appointment.findOne({
-        _id: { $ne: id },
-        clinicId: req.clinicId,
+        _id: { NE: id },
+        owner_id: req.owner_id,
         doctorId: checkDoctor,
         date: checkDate,
         time: checkTime,
-        status: { $nin: ['CANCELLED'] }
+        status: { NOT_IN: ['CANCELLED'] }
       });
       if (conflict)
         return res.status(409).json({
@@ -505,12 +518,12 @@ exports.update = async (req, res) => {
     }
 
     const appointment = await Appointment.findOneAndUpdate(
-      { _id: id, clinicId: req.clinicId },
+      { _id: id, owner_id: req.owner_id, status:existingAppointment.status },
       safeUpdates,
       { returnDocument: 'after', runValidators: true }
     )
-      .populate('doctorId', 'staffname specialization')
-      .populate('patientId', 'title firstName middleName lastName suffix phone');
+      .include('doctorId', 'staffname specialization')
+      .include('patientId', 'title firstName middleName lastName suffix phone');
 
     if (!appointment)
       return res.status(404).json({ success: false, message: 'Appointment not found' });
@@ -538,7 +551,7 @@ exports.remove = async (req, res) => {
     const { id } = req.params;
     const { reason } = req.body;
 
-    if (!mongoose.Types.ObjectId.isValid(id))
+    if (!validId(id))
       return res.status(400).json({ success: false, message: 'Invalid appointment ID' });
 
     // ✅ Reason is required
@@ -551,8 +564,8 @@ exports.remove = async (req, res) => {
     const appointment = await Appointment.findOneAndUpdate(
       {
         _id: id,
-        clinicId: req.clinicId,
-        status: { $nin: ['CANCELLED', 'COMPLETED'] },
+        owner_id: req.owner_id,
+        status: { NOT_IN: ['CANCELLED', 'COMPLETED'] },
         treatmentId: null
       },
       {
@@ -563,8 +576,8 @@ exports.remove = async (req, res) => {
       },
       { returnDocument: 'after' }
     )
-      .populate('doctorId', 'staffname phone')
-      .populate('patientId', 'title firstName middleName lastName suffix phone');
+      .include('doctorId', 'staffname phone')
+      .include('patientId', 'title firstName middleName lastName suffix phone');
 
     if (!appointment)
       return res.status(404).json({
@@ -603,8 +616,8 @@ exports.remove = async (req, res) => {
 
 // ─── Calendar View ─────────────────────────────────────────────────────────
 // GET /api/appointments/calendar?year=2025&month=6
-// - DOCTOR  → sees only their own appointments
-// - ADMIN   → sees all clinic appointments, optionally filter by ?doctorId=
+// - Doctor  → sees only their own appointments
+// - Owner   → sees all clinic appointments, optionally filter by ?doctorId=
 
 exports.getCalendar = async (req, res) => {
   try {
@@ -623,24 +636,24 @@ exports.getCalendar = async (req, res) => {
 
     // ✅ Base query — always clinic-scoped
     const query = {
-      clinicId: req.clinicId,
-      date: { $gte: from, $lt: to }
+      owner_id: req.owner_id,
+      date: { GTE: from, LT: to }
     };
 
-    if (req.user.role === 'DOCTOR') {
+    if (req.user.role === 'Doctor') {
       // Doctors only see their own appointments — ignore any doctorId param
       query.doctorId = req.user._id;
-    } else if (isClinicAdminRole(req.user.role) && doctorId) {
-      // Admin can optionally filter by a specific doctor
-      if (!mongoose.Types.ObjectId.isValid(doctorId))
+    } else if (isClinicFounderRole(req.user.role) && doctorId) {
+      // Founder can optionally filter by a specific doctor
+      if (!validId(doctorId))
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });
       query.doctorId = doctorId;
     }
-    // If ADMIN with no doctorId filter → fetch all clinic appointments
+    // If Owner with no doctorId filter → fetch all clinic appointments
 
     const appointments = await Appointment.find(query)
-      .populate('doctorId', 'staffname specialization')
-      .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
+      .include('doctorId', 'staffname specialization')
+      .include('patientId', 'title firstName middleName lastName suffix phone age gender')
       .sort({ date: 1, time: 1 })
       .lean();
 

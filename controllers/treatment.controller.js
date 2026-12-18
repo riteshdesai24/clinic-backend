@@ -4,15 +4,15 @@ const Patient = require('../models/Patient');
 const removeRecordAttachments = require('../utils/removeRecordAttachments');
 const Invoice = require('../models/Invoice');
 const TreatmentType = require('../models/TreatmentType');
-const mongoose = require('mongoose');
+const { validId } = require('../db/id');
 const logger = require('../utils/logger');
 const { parseAutocompleteQuery } = require('../utils/autocomplete');
 
-const resolveTreatmentMasters = async (ids, clinicId) => {
+const resolveTreatmentMasters = async (ids, owner_id) => {
   if (!Array.isArray(ids) || ids.length > 50) {
     return { error: 'treatmentMasterIds must be an array of at most 50 IDs' };
   }
-  if (ids.some(id => !mongoose.Types.ObjectId.isValid(id))) {
+  if (ids.some(id => !validId(id))) {
     return { error: 'Each treatmentMasterIds entry must be a valid ID' };
   }
   const normalizedIds = ids.map(String);
@@ -22,8 +22,8 @@ const resolveTreatmentMasters = async (ids, clinicId) => {
   if (!ids.length) return { treatments: [] };
 
   const masters = await TreatmentType.find({
-    _id: { $in: ids },
-    clinicId,
+    _id: { IN: ids },
+    owner_id,
     status: 'ACTIVE'
   });
   const mastersById = new Map(masters.map(master => [master._id.toString(), master]));
@@ -105,14 +105,14 @@ exports.create = async (req, res) => {
       });
     }
 
-    if (!mongoose.Types.ObjectId.isValid(appointmentId)) {
+    if (!validId(appointmentId)) {
       return res.status(400).json({ success: false, message: 'Invalid appointmentId' });
     }
 
     // ✅ Fetch appointment — must belong to this clinic
     const appointment = await Appointment.findOne({
       _id: appointmentId,
-      clinicId: req.clinicId
+      owner_id: req.owner_id
     });
 
     if (!appointment) {
@@ -123,7 +123,7 @@ exports.create = async (req, res) => {
       return res.status(409).json({ success: false, message: 'Cannot record treatment for a cancelled appointment' });
     }
 
-    if (req.user.role === 'DOCTOR' && appointment.doctorId.toString() !== req.user._id.toString()) {
+    if (req.user.role === 'Doctor' && appointment.doctorId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ success: false, message: 'You can only record treatment for your own appointments' });
     }
 
@@ -143,7 +143,7 @@ exports.create = async (req, res) => {
       : treatmentMasterId !== undefined && treatmentMasterId !== null
         ? [treatmentMasterId]
         : [];
-    const resolvedMasters = await resolveTreatmentMasters(masterIds, req.clinicId);
+    const resolvedMasters = await resolveTreatmentMasters(masterIds, req.owner_id);
     if (resolvedMasters.error) {
       return res.status(resolvedMasters.notFound ? 404 : 400).json({ success: false, message: resolvedMasters.error });
     }
@@ -170,7 +170,8 @@ exports.create = async (req, res) => {
     }
 
     const treatment = await Treatment.create({
-      clinicId: req.clinicId,          // ✅ from token
+      enteredBy: req.user._id,
+      owner_id: req.owner_id,          // ✅ from token
       appointmentId,
       patientId: appointment.patientId,      // ✅ pulled from appointment
       doctorId: appointment.doctorId,        // ✅ pulled from appointment
@@ -192,32 +193,32 @@ exports.create = async (req, res) => {
       linkedAppointment = await Appointment.findOneAndUpdate(
         {
           _id: appointmentId,
-          clinicId: req.clinicId,
+          owner_id: req.owner_id,
           doctorId: appointment.doctorId,
           patientId: appointment.patientId,
           treatmentId: null,
-          status: { $ne: 'CANCELLED' }
+          status: { NE: 'CANCELLED' }
         },
-        { treatmentId: treatment._id, status: 'COMPLETED' },
+        { treatmentId: treatment._id },
         { returnDocument: 'after' }
       );
     } catch (linkError) {
-      await Treatment.deleteOne({ _id: treatment._id, clinicId: req.clinicId });
+      await Treatment.deleteOne({ _id: treatment._id, owner_id: req.owner_id });
       throw linkError;
     }
 
     if (!linkedAppointment) {
-      await Treatment.deleteOne({ _id: treatment._id, clinicId: req.clinicId });
+      await Treatment.deleteOne({ _id: treatment._id, owner_id: req.owner_id });
       return res.status(409).json({ success: false, message: 'Appointment already has a treatment or is cancelled' });
     }
 
     // ✅ Populate for response
     const populated = await Treatment.findById(treatment._id)
-      .populate('treatmentMasterId', 'name description duration price')
-      .populate('treatments.treatmentMasterId', 'name description duration price')
-      .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
-      .populate('doctorId', 'staffname specialization')
-      .populate('appointmentId', 'date status notes');
+      .include('treatmentMasterId', 'name description duration price')
+      .include('treatments.treatmentMasterId', 'name description duration price')
+      .include('patientId', 'title firstName middleName lastName suffix phone age gender')
+      .include('doctorId', 'staffname specialization')
+      .include('appointmentId', 'date status notes');
 
     logger.info(`Treatment created: ${treatment._id} for appointment: ${appointmentId}`);
 
@@ -253,26 +254,26 @@ exports.getAll = async (req, res) => {
     const pageLimit = Math.min(Math.max(parseInt(limit) || 10, 1), 100);
 
     // ✅ Always scoped to clinic
-    const query = { clinicId: req.clinicId };
+    const query = { owner_id: req.owner_id };
 
     if (patientId) {
-      if (!mongoose.Types.ObjectId.isValid(patientId)) {
+      if (!validId(patientId)) {
         return res.status(400).json({ success: false, message: 'Invalid patientId' });
       }
       query.patientId = patientId;
     }
 
-    if (req.user.role === 'DOCTOR') {
+    if (req.user.role === 'Doctor') {
       query.doctorId = req.user._id;
     } else if (doctorId) {
-      if (!mongoose.Types.ObjectId.isValid(doctorId)) {
+      if (!validId(doctorId)) {
         return res.status(400).json({ success: false, message: 'Invalid doctorId' });
       }
       query.doctorId = doctorId;
     }
 
     if (appointmentId) {
-      if (!mongoose.Types.ObjectId.isValid(appointmentId)) {
+      if (!validId(appointmentId)) {
         return res.status(400).json({ success: false, message: 'Invalid appointmentId' });
       }
       query.appointmentId = appointmentId;
@@ -280,7 +281,7 @@ exports.getAll = async (req, res) => {
 
     const { term, regex } = parseAutocompleteQuery({ search });
     if (term) {
-      query.$or = [
+      query.OR = [
         { diagnosis: regex },
         { notes: regex }
       ];
@@ -288,15 +289,15 @@ exports.getAll = async (req, res) => {
 
     const [data, count] = await Promise.all([
       Treatment.find(query)
-        .populate('treatmentMasterId', 'name description duration price')
-        .populate('treatments.treatmentMasterId', 'name description duration price')
-        .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
-        .populate('doctorId', 'staffname specialization')
-        .populate('appointmentId', 'date status notes')
+        .include('treatmentMasterId', 'name description duration price')
+        .include('treatments.treatmentMasterId', 'name description duration price')
+        .include('patientId', 'title firstName middleName lastName suffix phone age gender')
+        .include('doctorId', 'staffname specialization')
+        .include('appointmentId', 'date status notes')
         .sort({ createdAt: -1, _id: -1 })
         .skip((pageNum - 1) * pageLimit)
         .limit(pageLimit),
-      Treatment.countDocuments(query)
+      Treatment.count(query)
     ]);
 
     return res.json({
@@ -320,17 +321,17 @@ exports.autocomplete = async (req, res) => {
     if (!term) return res.json({ success: true, count: 0, data: [] });
 
     const filter = {
-      clinicId: req.clinicId,
-      ...(req.user.role === 'DOCTOR' && { doctorId: req.user._id }),
-      $or: [
+      owner_id: req.owner_id,
+      ...(req.user.role === 'Doctor' && { doctorId: req.user._id }),
+      OR: [
         { diagnosis: regex },
         { notes: regex }
       ]
     };
     const treatments = await Treatment.find(filter)
       .select('diagnosis notes patientId doctorId appointmentId')
-      .populate('patientId', 'firstName middleName lastName phone')
-      .populate('doctorId', 'staffname specialization')
+      .include('patientId', 'firstName middleName lastName phone')
+      .include('doctorId', 'staffname specialization')
       .sort({ createdAt: -1, _id: -1 })
       .limit(limit)
       .lean();
@@ -373,12 +374,12 @@ exports.getByDoctor = async (req, res) => {
       appointmentId
     } = req.query;
 
-    if (!mongoose.Types.ObjectId.isValid(doctorId)) {
+    if (!validId(doctorId)) {
       return res.status(400).json({ success: false, message: 'Invalid doctorId' });
     }
 
     // If a doctor is requesting, ensure they only access their own records
-    if (req.user.role === 'DOCTOR' && req.user._id.toString() !== doctorId) {
+    if (req.user.role === 'Doctor' && req.user._id.toString() !== doctorId) {
       return res.status(403).json({ success: false, message: 'Forbidden' });
     }
 
@@ -386,19 +387,19 @@ exports.getByDoctor = async (req, res) => {
     const pageLimit = Math.min(Math.max(parseInt(limit) || 10, 1), 100);
 
     const query = {
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       doctorId
     };
 
     if (patientId) {
-      if (!mongoose.Types.ObjectId.isValid(patientId)) {
+      if (!validId(patientId)) {
         return res.status(400).json({ success: false, message: 'Invalid patientId' });
       }
       query.patientId = patientId;
     }
 
     if (appointmentId) {
-      if (!mongoose.Types.ObjectId.isValid(appointmentId)) {
+      if (!validId(appointmentId)) {
         return res.status(400).json({ success: false, message: 'Invalid appointmentId' });
       }
       query.appointmentId = appointmentId;
@@ -406,7 +407,7 @@ exports.getByDoctor = async (req, res) => {
 
     const { term, regex } = parseAutocompleteQuery({ search });
     if (term) {
-      query.$or = [
+      query.OR = [
         { diagnosis: regex },
         { notes: regex }
       ];
@@ -414,15 +415,15 @@ exports.getByDoctor = async (req, res) => {
 
     const [data, count] = await Promise.all([
       Treatment.find(query)
-        .populate('treatmentMasterId', 'name description duration price')
-        .populate('treatments.treatmentMasterId', 'name description duration price')
-        .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
-        .populate('doctorId', 'staffname specialization')
-        .populate('appointmentId', 'date status notes')
+        .include('treatmentMasterId', 'name description duration price')
+        .include('treatments.treatmentMasterId', 'name description duration price')
+        .include('patientId', 'title firstName middleName lastName suffix phone age gender')
+        .include('doctorId', 'staffname specialization')
+        .include('appointmentId', 'date status notes')
         .sort({ createdAt: -1, _id: -1 })
         .skip((pageNum - 1) * pageLimit)
         .limit(pageLimit),
-      Treatment.countDocuments(query)
+      Treatment.count(query)
     ]);
 
     return res.json({
@@ -446,22 +447,22 @@ exports.getById = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
     const query = {
       _id: id,
-      clinicId: req.clinicId // ✅ clinic-scoped
+      owner_id: req.owner_id // ✅ clinic-scoped
     };
-    if (req.user.role === 'DOCTOR') query.doctorId = req.user._id;
+    if (req.user.role === 'Doctor') query.doctorId = req.user._id;
 
     const treatment = await Treatment.findOne(query)
-      .populate('treatmentMasterId', 'name description duration price')
-      .populate('treatments.treatmentMasterId', 'name description duration price')
-      .populate('patientId', 'title firstName middleName lastName suffix phone age gender email address medicalHistory')
-      .populate('doctorId', 'staffname specialization phone email')
-      .populate('appointmentId', 'date status notes');
+      .include('treatmentMasterId', 'name description duration price')
+      .include('treatments.treatmentMasterId', 'name description duration price')
+      .include('patientId', 'title firstName middleName lastName suffix phone age gender email address medicalHistory')
+      .include('doctorId', 'staffname specialization phone email')
+      .include('appointmentId', 'date status notes');
 
     if (!treatment) {
       return res.status(404).json({ success: false, message: 'Treatment not found' });
@@ -481,7 +482,7 @@ exports.update = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
@@ -495,7 +496,7 @@ exports.update = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Use treatmentMasterIds to update selected treatments' });
     }
     if (treatmentMasterIds !== undefined) {
-      const resolvedMasters = await resolveTreatmentMasters(treatmentMasterIds, req.clinicId);
+      const resolvedMasters = await resolveTreatmentMasters(treatmentMasterIds, req.owner_id);
       if (resolvedMasters.error) {
         return res.status(resolvedMasters.notFound ? 404 : 400).json({ success: false, message: resolvedMasters.error });
       }
@@ -538,19 +539,19 @@ exports.update = async (req, res) => {
       safeUpdates.notes = notes.trim();
     }
 
-    const updateQuery = { _id: id, clinicId: req.clinicId };
-    if (req.user.role === 'DOCTOR') updateQuery.doctorId = req.user._id;
+    const updateQuery = { _id: id, owner_id: req.owner_id };
+    if (req.user.role === 'Doctor') updateQuery.doctorId = req.user._id;
 
     const treatment = await Treatment.findOneAndUpdate(
       updateQuery,
       safeUpdates,
       { returnDocument: 'after', runValidators: true }
     )
-      .populate('treatmentMasterId', 'name description duration price')
-      .populate('treatments.treatmentMasterId', 'name description duration price')
-      .populate('patientId', 'title firstName middleName lastName suffix phone age gender')
-      .populate('doctorId', 'staffname specialization')
-      .populate('appointmentId', 'date status notes');
+      .include('treatmentMasterId', 'name description duration price')
+      .include('treatments.treatmentMasterId', 'name description duration price')
+      .include('patientId', 'title firstName middleName lastName suffix phone age gender')
+      .include('doctorId', 'staffname specialization')
+      .include('appointmentId', 'date status notes');
 
     if (!treatment) {
       return res.status(404).json({ success: false, message: 'Treatment not found' });
@@ -579,12 +580,12 @@ exports.remove = async (req, res) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!validId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid treatment ID' });
     }
 
-    const deleteQuery = { _id: id, clinicId: req.clinicId };
-    if (req.user.role === 'DOCTOR') deleteQuery.doctorId = req.user._id;
+    const deleteQuery = { _id: id, owner_id: req.owner_id };
+    if (req.user.role === 'Doctor') deleteQuery.doctorId = req.user._id;
     const treatment = await Treatment.findOne(deleteQuery);
 
     if (!treatment) {
@@ -592,8 +593,8 @@ exports.remove = async (req, res) => {
     }
 
     const invoiceExists = await Invoice.exists({
-      clinicId: req.clinicId,
-      $or: [
+      owner_id: req.owner_id,
+      OR: [
         { treatmentId: treatment._id },
         { appointmentId: treatment.appointmentId }
       ]
@@ -602,16 +603,16 @@ exports.remove = async (req, res) => {
       return res.status(409).json({ success: false, message: 'Cannot delete a treatment with an invoice' });
     }
 
-    await Treatment.deleteOne({ _id: treatment._id, clinicId: req.clinicId });
+    await Treatment.deleteOne({ _id: treatment._id, owner_id: req.owner_id });
 
     await removeRecordAttachments({
-      clinicId: req.clinicId,
+      owner_id: req.owner_id,
       recordType: 'treatment',
       recordId: treatment._id
     });
 
     // ✅ Unlink treatment from appointment and revert status
-    await Appointment.findOneAndUpdate({ _id: treatment.appointmentId, clinicId: req.clinicId }, {
+    await Appointment.findOneAndUpdate({ _id: treatment.appointmentId, owner_id: req.owner_id }, {
       treatmentId: null,
       status: 'CONFIRMED'
     });
